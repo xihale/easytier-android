@@ -1,14 +1,11 @@
 package com.easytier.android.core.vpn
 
-import android.content.Context
 import android.content.Intent
-import android.net.ConnectivityManager
 import com.easytier.android.AppContainer
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
-import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
@@ -575,86 +572,18 @@ class LauncherShortcutsTest {
     }
 
     private fun createTestController(enableVpn: Boolean): VpnController {
-        val fakeBridge =
-            object : NativeEngineBridge {
-                override fun runNetworkInstance(config: String): Int = 0
-
-                override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-
-                override fun collectNetworkInfos(maxLength: Int): String = "{}"
-
-                override fun getLastError(): String? = null
-            }
         val engine =
             EasyTierEngine(
                 appContext = app,
-                nativeBridge = fakeBridge,
+                nativeBridge = FakeNativeEngineBridge(onCollectNetworkInfos = { "{}" }),
                 ioDispatcher = ioDispatcher,
             )
         val connectivityBridge =
-            object : NetworkConnectivityMonitor.SystemBridge {
-                private val lock =
-                    object : NetworkConnectivityMonitor.MulticastLockHandle {
-                        override val isHeld: Boolean = false
-
-                        override fun acquire() = Unit
-
-                        override fun release() = Unit
-                    }
-
-                override fun querySystemConnectivity() =
-                    NetworkConnectivityMonitor.ConnectivitySnapshot(
-                        hasPhysicalNetwork = hasPhysicalNetwork,
-                        hasValidatedInternet = hasPhysicalNetwork,
-                    )
-
-                override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
-
-                override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) = Unit
-
-                override fun isScreenInteractive(): Boolean = true
-
-                override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
-            }
-        val sleepMonitor =
-            object : ScreenSleepController {
-                override var isStarted: Boolean = false
-                    private set
-                override val screenInteractive: Boolean = true
-
-                override fun start() {
-                    isStarted = true
-                }
-
-                override fun stop() {
-                    isStarted = false
-                }
-
-                override fun currentSnapshot() =
-                    ScreenSleepSnapshot(
-                        screenInteractive = true,
-                        isCharging = false,
-                        isWirelessDebugging = false,
-                    )
-
-                override fun refresh() = currentSnapshot()
-            }
-        val serviceActions =
-            object : VpnServiceActions {
-                override fun startVpn(
-                    context: Context,
-                    spec: TunSpec,
-                ) = Unit
-
-                override fun stopTun(context: Context) = Unit
-
-                override fun startForeground(
-                    context: Context,
-                    text: String,
-                ) = Unit
-
-                override fun stopForeground(context: Context) = Unit
-            }
+            FakeConnectivitySystemBridge(
+                hasPhysicalNetworkProvider = { hasPhysicalNetwork },
+            )
+        val sleepMonitor = FakeScreenSleepMonitor()
+        val serviceActions = FakeVpnServiceActions()
         return VpnController(
             context = app,
             engine = engine,

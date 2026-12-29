@@ -1,13 +1,10 @@
 package com.easytier.android.core.vpn
 
-import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
-import android.net.ConnectivityManager
 import com.easytier.android.R
 import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.engine.InstanceState
-import com.easytier.android.core.engine.NativeEngineBridge
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkingMethod
 import com.easytier.android.data.model.SavedNetwork
@@ -66,103 +63,64 @@ class VpnControllerLifecycleTest {
         val networksFlow = MutableStateFlow<List<SavedNetwork>>(emptyList())
 
         val sleepMonitor =
-            object : ScreenSleepController {
-                @Volatile
-                override var isStarted: Boolean = false
-                    private set
-
-                override val screenInteractive: Boolean = true
-
-                override fun start() {
+            FakeScreenSleepMonitor(
+                onStart = {
                     events.add(IpcEvent("sleep.start", Thread.currentThread().name))
-                    isStarted = true
                     sleepStartCount.incrementAndGet()
-                }
-
-                override fun stop() {
+                },
+                onStop = {
                     events.add(IpcEvent("sleep.stop", Thread.currentThread().name))
-                    isStarted = false
                     sleepStopCount.incrementAndGet()
-                }
-
-                override fun currentSnapshot() =
-                    ScreenSleepSnapshot(
-                        screenInteractive = true,
-                        isCharging = false,
-                        isWirelessDebugging = false,
-                    )
-
-                override fun refresh() = currentSnapshot()
-            }
+                },
+            )
 
         val connectivityBridge =
-            object : NetworkConnectivityMonitor.SystemBridge {
-                private val lock =
-                    object : NetworkConnectivityMonitor.MulticastLockHandle {
-                        override val isHeld: Boolean get() = multicastHeld.get()
-
-                        override fun acquire() {
+            FakeConnectivitySystemBridge(
+                hasPhysicalNetworkProvider = { online.get() },
+                isScreenInteractiveProvider = {
+                    events.add(IpcEvent("power.isInteractive", Thread.currentThread().name))
+                    true
+                },
+                multicastLock =
+                    FakeMulticastLockHandle(
+                        onAcquire = {
                             events.add(IpcEvent("multicast.acquire", Thread.currentThread().name))
                             multicastHeld.set(true)
-                        }
-
-                        override fun release() {
+                        },
+                        onRelease = {
                             events.add(IpcEvent("multicast.release", Thread.currentThread().name))
                             multicastHeld.set(false)
-                        }
-                    }
-
-                override fun querySystemConnectivity(): NetworkConnectivityMonitor.ConnectivitySnapshot {
+                        },
+                        isHeldProvider = { multicastHeld.get() },
+                    ),
+                onQuerySystemConnectivity = {
                     events.add(IpcEvent("connectivity.query", Thread.currentThread().name))
-                    val isOnline = online.get()
-                    return NetworkConnectivityMonitor.ConnectivitySnapshot(
-                        hasPhysicalNetwork = isOnline,
-                        hasValidatedInternet = isOnline,
-                    )
-                }
-
-                override fun registerNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+                },
+                onRegisterNetworkCallback = {
                     events.add(IpcEvent("connectivity.register", Thread.currentThread().name))
-                }
-
-                override fun unregisterNetworkCallback(callback: ConnectivityManager.NetworkCallback) {
+                },
+                onUnregisterNetworkCallback = {
                     events.add(IpcEvent("connectivity.unregister", Thread.currentThread().name))
-                }
-
-                override fun isScreenInteractive(): Boolean {
-                    events.add(IpcEvent("power.isInteractive", Thread.currentThread().name))
-                    return true
-                }
-
-                override fun createMulticastLock(): NetworkConnectivityMonitor.MulticastLockHandle = lock
-            }
+                },
+            )
 
         val serviceActions =
-            object : VpnServiceActions {
-                override fun startVpn(
-                    context: Context,
-                    spec: TunSpec,
-                ) {
+            FakeVpnServiceActions(
+                onStartVpn = { _, _ ->
                     events.add(IpcEvent("service.startVpn", Thread.currentThread().name))
-                }
-
-                override fun stopTun(context: Context) {
+                },
+                onStopTun = {
                     events.add(IpcEvent("service.stopTun", Thread.currentThread().name))
                     stopTunCount.incrementAndGet()
-                }
-
-                override fun startForeground(
-                    context: Context,
-                    text: String,
-                ) {
+                },
+                onStartForeground = { _, _ ->
                     events.add(IpcEvent("service.startForeground", Thread.currentThread().name))
-                }
-
-                override fun stopForeground(context: Context) {
+                },
+                onStopForeground = {
                     events.add(IpcEvent("service.stopForeground", Thread.currentThread().name))
                     stopForegroundCount.incrementAndGet()
-                }
-            }
+                },
+            )
 
         val controller: VpnController =
             VpnController(
@@ -418,33 +376,6 @@ class VpnControllerLifecycleTest {
         }
     }
 
-    private class FakeNativeEngineBridge(
-        private val onRunInstance: ((String) -> Int)? = null,
-        private val onCollectInfos: (() -> String?)? = null,
-        private val lastErrorMessage: String? = null,
-    ) : NativeEngineBridge {
-        val runCalls = AtomicInteger(0)
-        val retainCalls = AtomicInteger(0)
-        val stopAllCalls = AtomicInteger(0)
-
-        override fun runNetworkInstance(config: String): Int {
-            runCalls.incrementAndGet()
-            return onRunInstance?.invoke(config) ?: 0
-        }
-
-        override fun retainNetworkInstance(instanceNames: Array<String>?): Int {
-            retainCalls.incrementAndGet()
-            if (instanceNames == null) {
-                stopAllCalls.incrementAndGet()
-            }
-            return 0
-        }
-
-        override fun collectNetworkInfos(maxLength: Int): String? = onCollectInfos?.invoke()
-
-        override fun getLastError(): String? = lastErrorMessage
-    }
-
     private class EngineHarness(
         onRunInstance: ((String) -> Int)? = null,
         onCollectInfos: (() -> String?)? = null,
@@ -460,7 +391,12 @@ class VpnControllerLifecycleTest {
                 Thread(runnable, "vpn-lifecycle-engine-io")
             }
         val ioDispatcher = ioExecutor.asCoroutineDispatcher()
-        val nativeBridge = FakeNativeEngineBridge(onRunInstance, onCollectInfos, lastErrorMessage)
+        val nativeBridge =
+            FakeNativeEngineBridge(
+                onRunNetworkInstance = onRunInstance,
+                onCollectNetworkInfos = { onCollectInfos?.invoke() },
+                onGetLastError = { lastErrorMessage },
+            )
         val engine =
             EasyTierEngine(
                 appContext = null,
@@ -479,142 +415,32 @@ class VpnControllerLifecycleTest {
         val permissionAlerts: MutableList<Pair<String, String>> = Collections.synchronizedList(mutableListOf())
         val failureAlerts: MutableList<Pair<String, String>> = Collections.synchronizedList(mutableListOf())
 
-        val connectivityMonitor =
-            object : ConnectivityMonitorPort {
-                override val hasPhysicalNetwork = online
+        val connectivityMonitor = FakeConnectivityMonitor(onlineState = online)
 
-                override fun querySnapshot() =
-                    NetworkConnectivityMonitor.ConnectivitySnapshot(
-                        hasPhysicalNetwork = online.value,
-                        hasValidatedInternet = online.value,
-                    )
-
-                override fun start() = Unit
-
-                override fun stop() = Unit
-
-                override fun triggerDiscoveryBurst() = Unit
-
-                override fun cancelDiscoveryBurst() = Unit
-            }
-
-        val sleepMonitor =
-            object : ScreenSleepMonitorPort {
-                @Volatile
-                override var isStarted: Boolean = false
-                override val screenInteractive: Boolean = true
-
-                override fun currentSnapshot() =
-                    ScreenSleepSnapshot(
-                        screenInteractive = true,
-                        isCharging = false,
-                        isWirelessDebugging = false,
-                    )
-
-                override fun refresh() = currentSnapshot()
-
-                override fun start() {
-                    isStarted = true
-                }
-
-                override fun stop() {
-                    isStarted = false
-                }
-            }
+        val sleepMonitor = FakeScreenSleepMonitor()
 
         val platform =
-            object : VpnPlatformBridge {
-                override fun prepareVpn() = prepareVpnResult()
-
-                override fun startVpnTun(spec: TunSpec) {
-                    onStartVpnTun(spec)
-                }
-
-                override fun stopVpnTun() {
-                    stopTunCount.incrementAndGet()
-                }
-
-                override fun startForegroundService(text: String) {
-                    startForegroundCount.incrementAndGet()
-                }
-
-                override fun stopForegroundService() {
-                    stopForegroundCount.incrementAndGet()
-                }
-
-                override fun showToast(message: String) {
-                    toastMessages.add(message)
-                }
-
-                override fun postVpnPermissionAlert(
-                    title: String,
-                    message: String,
-                ) {
-                    permissionAlerts.add(title to message)
-                }
-
-                override fun postVpnFailureAlert(
-                    title: String,
-                    message: String,
-                ) {
-                    failureAlerts.add(title to message)
-                }
-
-                override fun getString(
-                    resId: Int,
-                    vararg formatArgs: Any,
-                ): String = "res_$resId"
-
-                override fun currentElapsedRealtimeMs(): Long = 1_000L
-
-                override fun currentTimeMillis(): Long = 1_700_000_000_000L
-
-                override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-                override fun cancelIdleSleepAlarm() = Unit
-
-                override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-                override fun cancelBoundaryAlarm() = Unit
-
-                override fun logD(
-                    tag: String,
-                    msg: String,
-                ) = Unit
-
-                override fun logI(
-                    tag: String,
-                    msg: String,
-                ) = Unit
-
-                override fun logW(
-                    tag: String,
-                    msg: String,
-                ) = Unit
-
-                override fun logE(
-                    tag: String,
-                    msg: String,
-                    throwable: Throwable?,
-                ) = Unit
-            }
+            FakePlatformBridge(
+                onPrepareVpn = prepareVpnResult,
+                onStartVpnTun = onStartVpnTun,
+                onStopVpnTun = { stopTunCount.incrementAndGet() },
+                onForegroundStart = { startForegroundCount.incrementAndGet() },
+                onForegroundStop = { stopForegroundCount.incrementAndGet() },
+                onShowToast = { toastMessages.add(it) },
+                onPermissionAlert = { title, message -> permissionAlerts.add(title to message) },
+                onFailureAlert = { title, message -> failureAlerts.add(title to message) },
+                stringFormatter = { resId, _ -> "res_$resId" },
+            )
 
         val controller =
             VpnController(
                 engine = engine,
                 settingsSource =
-                    object : com.easytier.android.data.store.SettingsSource {
-                        override val settings = settingsFlow
-
-                        override suspend fun setServiceDesiredRunning(running: Boolean) {
-                            desiredRunningHistory.add(running)
-                            settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
-                        }
-                    },
-                networksSource =
-                    object : com.easytier.android.data.store.NetworksSource {
-                        override val networks = networksFlow
-                    },
+                    FakeSettingsSource(
+                        state = settingsFlow,
+                        onSetServiceDesiredRunning = { desiredRunningHistory.add(it) },
+                    ),
+                networksSource = FakeNetworksSource(state = networksFlow),
                 platform = platform,
                 connectivityMonitorFactory = { _, _ -> connectivityMonitor },
                 screenSleepMonitorFactory = { _ -> sleepMonitor },
@@ -1025,122 +851,17 @@ class VpnControllerLifecycleTest {
                     Thread(runnable, "vpn-atomic-reload-io")
                 }
             val ioDispatcher = ioExecutor.asCoroutineDispatcher()
-            val bridge =
-                object : NativeEngineBridge {
-                    override fun runNetworkInstance(config: String): Int = 0
-
-                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-
-                    override fun collectNetworkInfos(maxLength: Int): String? = null
-
-                    override fun getLastError(): String? = null
-                }
-            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = ioDispatcher)
+            val engine = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = ioDispatcher)
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
             val networksFlow = MutableStateFlow(listOf(net))
-            val connectivityMonitor =
-                object : ConnectivityMonitorPort {
-                    override val hasPhysicalNetwork = MutableStateFlow(true)
-
-                    override fun querySnapshot() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun start() = Unit
-
-                    override fun stop() = Unit
-
-                    override fun triggerDiscoveryBurst() = Unit
-
-                    override fun cancelDiscoveryBurst() = Unit
-                }
-            val sleepMonitor =
-                object : ScreenSleepMonitorPort {
-                    override val isStarted: Boolean = false
-                    override val screenInteractive: Boolean = true
-
-                    override fun start() = Unit
-
-                    override fun stop() = Unit
-
-                    override fun currentSnapshot() =
-                        ScreenSleepSnapshot(
-                            screenInteractive = true,
-                            isCharging = false,
-                            isWirelessDebugging = false,
-                        )
-
-                    override fun refresh() = currentSnapshot()
-                }
-            val platform =
-                object : VpnPlatformBridge {
-                    override fun prepareVpn() = null
-
-                    override fun startVpnTun(spec: TunSpec) = Unit
-
-                    override fun stopVpnTun() = Unit
-
-                    override fun startForegroundService(text: String) = Unit
-
-                    override fun stopForegroundService() = Unit
-
-                    override fun showToast(message: String) = Unit
-
-                    override fun getString(
-                        resId: Int,
-                        vararg formatArgs: Any,
-                    ): String = "res_$resId"
-
-                    override fun currentElapsedRealtimeMs(): Long = 1_000L
-
-                    override fun currentTimeMillis(): Long = 1_000L
-
-                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-                    override fun cancelIdleSleepAlarm() = Unit
-
-                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-                    override fun cancelBoundaryAlarm() = Unit
-
-                    override fun logD(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logI(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logW(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logE(
-                        tag: String,
-                        msg: String,
-                        throwable: Throwable?,
-                    ) = Unit
-                }
+            val connectivityMonitor = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor()
+            val platform = FakePlatformBridge(stringFormatter = { resId, _ -> "res_$resId" })
             val controller =
                 VpnController(
                     engine = engine,
-                    settingsSource =
-                        object : com.easytier.android.data.store.SettingsSource {
-                            override val settings = settingsFlow
-
-                            override suspend fun setServiceDesiredRunning(running: Boolean) {
-                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
-                            }
-                        },
-                    networksSource =
-                        object : com.easytier.android.data.store.NetworksSource {
-                            override val networks = networksFlow
-                        },
+                    settingsSource = FakeSettingsSource(state = settingsFlow),
+                    networksSource = FakeNetworksSource(state = networksFlow),
                     platform = platform,
                     connectivityMonitorFactory = { _, _ -> connectivityMonitor },
                     screenSleepMonitorFactory = { _ -> sleepMonitor },
@@ -1223,10 +944,8 @@ class VpnControllerLifecycleTest {
             val stopAllCalls = AtomicInteger(0)
 
             val bridge =
-                object : NativeEngineBridge {
-                    override fun runNetworkInstance(config: String): Int = 0
-
-                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int {
+                FakeNativeEngineBridge(
+                    onRetainNetworkInstance = { instanceNames ->
                         if (instanceNames == null || instanceNames.isEmpty()) {
                             stopAllCalls.incrementAndGet()
                             if (blockNextStopAll.compareAndSet(true, false)) {
@@ -1234,13 +953,9 @@ class VpnControllerLifecycleTest {
                                 runBlocking { allowStopAllFinish.await() }
                             }
                         }
-                        return 0
-                    }
-
-                    override fun collectNetworkInfos(maxLength: Int): String? = null
-
-                    override fun getLastError(): String? = null
-                }
+                        0
+                    },
+                )
 
             val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
@@ -1249,118 +964,20 @@ class VpnControllerLifecycleTest {
             val desiredRunningHistory = Collections.synchronizedList(mutableListOf<Boolean>())
             val connectivityStartCount = AtomicInteger(0)
             val connectivityMonitor =
-                object : ConnectivityMonitorPort {
-                    override val hasPhysicalNetwork = MutableStateFlow(true)
-
-                    override fun querySnapshot() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun start() {
-                        connectivityStartCount.incrementAndGet()
-                    }
-
-                    override fun stop() = Unit
-
-                    override fun triggerDiscoveryBurst() = Unit
-
-                    override fun cancelDiscoveryBurst() = Unit
-                }
-            val sleepMonitor =
-                object : ScreenSleepMonitorPort {
-                    @Volatile
-                    override var isStarted: Boolean = false
-                        private set
-
-                    override val screenInteractive: Boolean = true
-
-                    override fun start() {
-                        isStarted = true
-                    }
-
-                    override fun stop() {
-                        isStarted = false
-                    }
-
-                    override fun currentSnapshot() =
-                        ScreenSleepSnapshot(
-                            screenInteractive = true,
-                            isCharging = false,
-                            isWirelessDebugging = false,
-                        )
-
-                    override fun refresh() = currentSnapshot()
-                }
-            val platform =
-                object : VpnPlatformBridge {
-                    override fun prepareVpn() = null
-
-                    override fun startVpnTun(spec: TunSpec) = Unit
-
-                    override fun stopVpnTun() = Unit
-
-                    override fun startForegroundService(text: String) = Unit
-
-                    override fun stopForegroundService() = Unit
-
-                    override fun showToast(message: String) = Unit
-
-                    override fun getString(
-                        resId: Int,
-                        vararg formatArgs: Any,
-                    ): String = "res_$resId"
-
-                    override fun currentElapsedRealtimeMs(): Long = 1_000L
-
-                    override fun currentTimeMillis(): Long = 1_000L
-
-                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-                    override fun cancelIdleSleepAlarm() = Unit
-
-                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-                    override fun cancelBoundaryAlarm() = Unit
-
-                    override fun logD(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logI(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logW(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logE(
-                        tag: String,
-                        msg: String,
-                        throwable: Throwable?,
-                    ) = Unit
-                }
+                FakeConnectivityMonitor(
+                    onStart = { connectivityStartCount.incrementAndGet() },
+                )
+            val sleepMonitor = FakeScreenSleepMonitor()
+            val platform = FakePlatformBridge(stringFormatter = { resId, _ -> "res_$resId" })
             val controller =
                 VpnController(
                     engine = engine,
                     settingsSource =
-                        object : com.easytier.android.data.store.SettingsSource {
-                            override val settings = settingsFlow
-
-                            override suspend fun setServiceDesiredRunning(running: Boolean) {
-                                desiredRunningHistory.add(running)
-                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
-                            }
-                        },
-                    networksSource =
-                        object : com.easytier.android.data.store.NetworksSource {
-                            override val networks = networksFlow
-                        },
+                        FakeSettingsSource(
+                            state = settingsFlow,
+                            onSetServiceDesiredRunning = { desiredRunningHistory.add(it) },
+                        ),
+                    networksSource = FakeNetworksSource(state = networksFlow),
                     platform = platform,
                     connectivityMonitorFactory = { _, _ -> connectivityMonitor },
                     screenSleepMonitorFactory = { _ -> sleepMonitor },
@@ -1428,146 +1045,49 @@ class VpnControllerLifecycleTest {
             val stopAllCalls = AtomicInteger(0)
 
             val bridge =
-                object : NativeEngineBridge {
-                    override fun runNetworkInstance(config: String): Int = 0
-
-                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int {
+                FakeNativeEngineBridge(
+                    onRetainNetworkInstance = { instanceNames ->
                         if (instanceNames == null || instanceNames.isEmpty()) {
                             stopAllCalls.incrementAndGet()
                         }
-                        return 0
-                    }
-
-                    override fun collectNetworkInfos(maxLength: Int): String? = null
-
-                    override fun getLastError(): String? = null
-                }
+                        0
+                    },
+                )
 
             val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
             val net = sampleNetwork("epoch-guarded")
             val networksFlow = MutableStateFlow(listOf(net))
             val connectivityMonitor =
-                object : ConnectivityMonitorPort {
-                    override val hasPhysicalNetwork = MutableStateFlow(true)
-
-                    override fun querySnapshot() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun start() = Unit
-
-                    override fun stop() {
-                        connectivityStopCount.incrementAndGet()
-                    }
-
-                    override fun triggerDiscoveryBurst() = Unit
-
-                    override fun cancelDiscoveryBurst() = Unit
-                }
+                FakeConnectivityMonitor(
+                    onStop = { connectivityStopCount.incrementAndGet() },
+                )
             val sleepMonitor =
-                object : ScreenSleepMonitorPort {
-                    @Volatile
-                    override var isStarted: Boolean = false
-                        private set
-
-                    override val screenInteractive: Boolean = true
-
-                    override fun start() {
-                        isStarted = true
-                    }
-
-                    override fun stop() {
-                        isStarted = false
+                FakeScreenSleepMonitor(
+                    onStop = {
                         if (pauseNextSleepStop.compareAndSet(true, false)) {
                             sleepStopEntered.complete(Unit)
                             runBlocking { allowSleepStopResume.await() }
                         }
-                    }
-
-                    override fun currentSnapshot() =
-                        ScreenSleepSnapshot(
-                            screenInteractive = true,
-                            isCharging = false,
-                            isWirelessDebugging = false,
-                        )
-
-                    override fun refresh() = currentSnapshot()
-                }
+                    },
+                )
             val platform =
-                object : VpnPlatformBridge {
-                    override fun prepareVpn() = null
-
-                    override fun startVpnTun(spec: TunSpec) = Unit
-
-                    override fun stopVpnTun() {
-                        stopTunCount.incrementAndGet()
-                    }
-
-                    override fun startForegroundService(text: String) = Unit
-
-                    override fun stopForegroundService() {
-                        stopForegroundCount.incrementAndGet()
-                    }
-
-                    override fun showToast(message: String) = Unit
-
-                    override fun getString(
-                        resId: Int,
-                        vararg formatArgs: Any,
-                    ): String = "res_$resId"
-
-                    override fun currentElapsedRealtimeMs(): Long = 1_000L
-
-                    override fun currentTimeMillis(): Long = 1_000L
-
-                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-                    override fun cancelIdleSleepAlarm() = Unit
-
-                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-                    override fun cancelBoundaryAlarm() = Unit
-
-                    override fun logD(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logI(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logW(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logE(
-                        tag: String,
-                        msg: String,
-                        throwable: Throwable?,
-                    ) = Unit
-                }
+                FakePlatformBridge(
+                    onStopVpnTun = { stopTunCount.incrementAndGet() },
+                    onForegroundStop = { stopForegroundCount.incrementAndGet() },
+                    stringFormatter = { resId, _ -> "res_$resId" },
+                )
             val controller =
                 VpnController(
                     engine = engine,
                     settingsSource =
-                        object : com.easytier.android.data.store.SettingsSource {
-                            override val settings = settingsFlow
-
-                            override suspend fun setServiceDesiredRunning(running: Boolean) {
+                        FakeSettingsSource(
+                            state = settingsFlow,
+                            onSetServiceDesiredRunning = { running ->
                                 if (!running) desiredRunningFalseCount.incrementAndGet()
-                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
-                            }
-                        },
-                    networksSource =
-                        object : com.easytier.android.data.store.NetworksSource {
-                            override val networks = networksFlow
-                        },
+                            },
+                        ),
+                    networksSource = FakeNetworksSource(state = networksFlow),
                     platform = platform,
                     connectivityMonitorFactory = { _, _ -> connectivityMonitor },
                     screenSleepMonitorFactory = { _ -> sleepMonitor },
@@ -1632,133 +1152,20 @@ class VpnControllerLifecycleTest {
             val stoppedManyIds = java.util.concurrent.CopyOnWriteArrayList<String>()
             val stoppedSingleIds = java.util.concurrent.CopyOnWriteArrayList<String>()
 
-            val bridge =
-                object : NativeEngineBridge {
-                    override fun runNetworkInstance(config: String): Int = 0
-
-                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-
-                    override fun collectNetworkInfos(maxLength: Int): String? = null
-
-                    override fun getLastError(): String? = null
-                }
-
-            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
+            val engine = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
             val netA = sampleNetwork("batch-orphan")
             val netB = sampleNetwork("single-orphan")
             val networksFlow = MutableStateFlow(listOf(netA, netB))
-            val connectivityMonitor =
-                object : ConnectivityMonitorPort {
-                    override val hasPhysicalNetwork = MutableStateFlow(true)
-
-                    override fun querySnapshot() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun start() = Unit
-
-                    override fun stop() = Unit
-
-                    override fun triggerDiscoveryBurst() = Unit
-
-                    override fun cancelDiscoveryBurst() = Unit
-                }
-            val sleepMonitor =
-                object : ScreenSleepMonitorPort {
-                    @Volatile
-                    override var isStarted: Boolean = false
-                        private set
-
-                    override val screenInteractive: Boolean = true
-
-                    override fun start() {
-                        isStarted = true
-                    }
-
-                    override fun stop() {
-                        isStarted = false
-                    }
-
-                    override fun currentSnapshot() =
-                        ScreenSleepSnapshot(
-                            screenInteractive = true,
-                            isCharging = false,
-                            isWirelessDebugging = false,
-                        )
-
-                    override fun refresh() = currentSnapshot()
-                }
-            val platform =
-                object : VpnPlatformBridge {
-                    override fun prepareVpn() = null
-
-                    override fun startVpnTun(spec: TunSpec) = Unit
-
-                    override fun stopVpnTun() = Unit
-
-                    override fun startForegroundService(text: String) = Unit
-
-                    override fun stopForegroundService() = Unit
-
-                    override fun showToast(message: String) = Unit
-
-                    override fun getString(
-                        resId: Int,
-                        vararg formatArgs: Any,
-                    ): String = "res_$resId"
-
-                    override fun currentElapsedRealtimeMs(): Long = 1_000L
-
-                    override fun currentTimeMillis(): Long = 1_000L
-
-                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-                    override fun cancelIdleSleepAlarm() = Unit
-
-                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-                    override fun cancelBoundaryAlarm() = Unit
-
-                    override fun logD(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logI(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logW(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logE(
-                        tag: String,
-                        msg: String,
-                        throwable: Throwable?,
-                    ) = Unit
-                }
+            val connectivityMonitor = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor()
+            val platform = FakePlatformBridge(stringFormatter = { resId, _ -> "res_$resId" })
 
             val controller =
                 VpnController(
                     engine = engine,
-                    settingsSource =
-                        object : com.easytier.android.data.store.SettingsSource {
-                            override val settings = settingsFlow
-
-                            override suspend fun setServiceDesiredRunning(running: Boolean) {
-                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
-                            }
-                        },
-                    networksSource =
-                        object : com.easytier.android.data.store.NetworksSource {
-                            override val networks = networksFlow
-                        },
+                    settingsSource = FakeSettingsSource(state = settingsFlow),
+                    networksSource = FakeNetworksSource(state = networksFlow),
                     platform = platform,
                     connectivityMonitorFactory = { _, _ -> connectivityMonitor },
                     screenSleepMonitorFactory = { _ -> sleepMonitor },
@@ -1843,126 +1250,20 @@ class VpnControllerLifecycleTest {
             val allowSingleFinish = CompletableDeferred<Unit>()
             val stoppedSingleIds = java.util.concurrent.CopyOnWriteArrayList<String>()
 
-            val bridge =
-                object : NativeEngineBridge {
-                    override fun runNetworkInstance(config: String): Int = 0
-
-                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-
-                    override fun collectNetworkInfos(maxLength: Int): String? = null
-
-                    override fun getLastError(): String? = null
-                }
-
-            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
+            val engine = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
             val netA = sampleNetwork("keep-running")
             val netB = sampleNetwork("racy-toggle")
             val networksFlow = MutableStateFlow(listOf(netA, netB))
-            val connectivityMonitor =
-                object : ConnectivityMonitorPort {
-                    override val hasPhysicalNetwork = MutableStateFlow(true)
-
-                    override fun querySnapshot() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun start() = Unit
-
-                    override fun stop() = Unit
-
-                    override fun triggerDiscoveryBurst() = Unit
-
-                    override fun cancelDiscoveryBurst() = Unit
-                }
-            val sleepMonitor =
-                object : ScreenSleepMonitorPort {
-                    override val isStarted: Boolean = true
-                    override val screenInteractive: Boolean = true
-
-                    override fun start() = Unit
-
-                    override fun stop() = Unit
-
-                    override fun currentSnapshot() =
-                        ScreenSleepSnapshot(
-                            screenInteractive = true,
-                            isCharging = false,
-                            isWirelessDebugging = false,
-                        )
-
-                    override fun refresh() = currentSnapshot()
-                }
-            val platform =
-                object : VpnPlatformBridge {
-                    override fun prepareVpn() = null
-
-                    override fun startVpnTun(spec: TunSpec) = Unit
-
-                    override fun stopVpnTun() = Unit
-
-                    override fun startForegroundService(text: String) = Unit
-
-                    override fun stopForegroundService() = Unit
-
-                    override fun showToast(message: String) = Unit
-
-                    override fun getString(
-                        resId: Int,
-                        vararg formatArgs: Any,
-                    ): String = "res_$resId"
-
-                    override fun currentElapsedRealtimeMs(): Long = 1_000L
-
-                    override fun currentTimeMillis(): Long = 1_000L
-
-                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-                    override fun cancelIdleSleepAlarm() = Unit
-
-                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-                    override fun cancelBoundaryAlarm() = Unit
-
-                    override fun logD(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logI(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logW(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logE(
-                        tag: String,
-                        msg: String,
-                        throwable: Throwable?,
-                    ) = Unit
-                }
+            val connectivityMonitor = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialStarted = true)
+            val platform = FakePlatformBridge(stringFormatter = { resId, _ -> "res_$resId" })
 
             val controller =
                 VpnController(
                     engine = engine,
-                    settingsSource =
-                        object : com.easytier.android.data.store.SettingsSource {
-                            override val settings = settingsFlow
-
-                            override suspend fun setServiceDesiredRunning(running: Boolean) {
-                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
-                            }
-                        },
-                    networksSource =
-                        object : com.easytier.android.data.store.NetworksSource {
-                            override val networks = networksFlow
-                        },
+                    settingsSource = FakeSettingsSource(state = settingsFlow),
+                    networksSource = FakeNetworksSource(state = networksFlow),
                     platform = platform,
                     connectivityMonitorFactory = { _, _ -> connectivityMonitor },
                     screenSleepMonitorFactory = { _ -> sleepMonitor },
@@ -2015,17 +1316,7 @@ class VpnControllerLifecycleTest {
     @Test
     fun `startNetworkAndAwait returns success or failure and survives caller cancellation`() =
         runBlocking {
-            val bridge =
-                object : NativeEngineBridge {
-                    override fun runNetworkInstance(config: String): Int = 0
-
-                    override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
-
-                    override fun collectNetworkInfos(maxLength: Int): String? = null
-
-                    override fun getLastError(): String? = null
-                }
-            val engine = EasyTierEngine(appContext = null, nativeBridge = bridge, ioDispatcher = Dispatchers.IO)
+            val engine = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
             val netA = sampleNetwork("alpha")
             val netFail = sampleNetwork("failing")
@@ -2035,110 +1326,15 @@ class VpnControllerLifecycleTest {
             val completedOnController = CompletableDeferred<Unit>()
             val startCount = AtomicInteger(0)
 
-            val connectivityMonitor =
-                object : ConnectivityMonitorPort {
-                    override val hasPhysicalNetwork = MutableStateFlow(true)
-
-                    override fun querySnapshot() =
-                        NetworkConnectivityMonitor.ConnectivitySnapshot(
-                            hasPhysicalNetwork = true,
-                            hasValidatedInternet = true,
-                        )
-
-                    override fun start() = Unit
-
-                    override fun stop() = Unit
-
-                    override fun triggerDiscoveryBurst() = Unit
-
-                    override fun cancelDiscoveryBurst() = Unit
-                }
-            val sleepMonitor =
-                object : ScreenSleepMonitorPort {
-                    override val isStarted: Boolean = true
-                    override val screenInteractive: Boolean = true
-
-                    override fun start() = Unit
-
-                    override fun stop() = Unit
-
-                    override fun currentSnapshot() =
-                        ScreenSleepSnapshot(
-                            screenInteractive = true,
-                            isCharging = false,
-                            isWirelessDebugging = false,
-                        )
-
-                    override fun refresh() = currentSnapshot()
-                }
-            val platform =
-                object : VpnPlatformBridge {
-                    override fun prepareVpn() = null
-
-                    override fun startVpnTun(spec: TunSpec) = Unit
-
-                    override fun stopVpnTun() = Unit
-
-                    override fun startForegroundService(text: String) = Unit
-
-                    override fun stopForegroundService() = Unit
-
-                    override fun showToast(message: String) = Unit
-
-                    override fun getString(
-                        resId: Int,
-                        vararg formatArgs: Any,
-                    ): String = "res_$resId"
-
-                    override fun currentElapsedRealtimeMs(): Long = 1_000L
-
-                    override fun currentTimeMillis(): Long = 1_000L
-
-                    override fun scheduleIdleSleepAlarm(triggerAtElapsedMs: Long) = Unit
-
-                    override fun cancelIdleSleepAlarm() = Unit
-
-                    override fun scheduleBoundaryAlarm(triggerAtWallClockMs: Long) = Unit
-
-                    override fun cancelBoundaryAlarm() = Unit
-
-                    override fun logD(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logI(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logW(
-                        tag: String,
-                        msg: String,
-                    ) = Unit
-
-                    override fun logE(
-                        tag: String,
-                        msg: String,
-                        throwable: Throwable?,
-                    ) = Unit
-                }
+            val connectivityMonitor = FakeConnectivityMonitor()
+            val sleepMonitor = FakeScreenSleepMonitor(initialStarted = true)
+            val platform = FakePlatformBridge(stringFormatter = { resId, _ -> "res_$resId" })
 
             val controller =
                 VpnController(
                     engine = engine,
-                    settingsSource =
-                        object : com.easytier.android.data.store.SettingsSource {
-                            override val settings = settingsFlow
-
-                            override suspend fun setServiceDesiredRunning(running: Boolean) {
-                                settingsFlow.value = settingsFlow.value.copy(serviceDesiredRunning = running)
-                            }
-                        },
-                    networksSource =
-                        object : com.easytier.android.data.store.NetworksSource {
-                            override val networks = networksFlow
-                        },
+                    settingsSource = FakeSettingsSource(state = settingsFlow),
+                    networksSource = FakeNetworksSource(state = networksFlow),
                     platform = platform,
                     connectivityMonitorFactory = { _, _ -> connectivityMonitor },
                     screenSleepMonitorFactory = { _ -> sleepMonitor },
