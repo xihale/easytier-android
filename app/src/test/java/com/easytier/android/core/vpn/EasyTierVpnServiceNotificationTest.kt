@@ -25,6 +25,7 @@ import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SplitTunnelMode
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -231,7 +232,7 @@ class EasyTierVpnServiceNotificationTest {
             fgNotification.extras.getCharSequence(NotificationCompat.EXTRA_TEXT)?.toString()
                 ?: fgNotification.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         assertEquals(app.getString(R.string.vpn_state_running, "home, office"), contentText)
-        service.onDestroy()
+        destroyAndAwait(service)
     }
 
     @Test
@@ -992,6 +993,7 @@ class EasyTierVpnServiceNotificationTest {
                 ).forEach { assertNoRawTechnicalTokens(it) }
             } finally {
                 controller.shutdown()
+                engine.shutdown()
             }
         }
 
@@ -1083,7 +1085,7 @@ class EasyTierVpnServiceNotificationTest {
             assertNotNull(text)
             assertEquals(text, bigText)
         } finally {
-            fgService.onDestroy()
+            destroyAndAwait(fgService)
         }
     }
 
@@ -1195,7 +1197,7 @@ class EasyTierVpnServiceNotificationTest {
             assertFalse(reconnectingNotification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
             assertEquals(1, reconnectingNotification.actions.size)
         } finally {
-            service.onDestroy()
+            destroyAndAwait(service)
             runCatching { pipe[0].close() }
             runCatching { pipe[1].close() }
         }
@@ -1251,7 +1253,7 @@ class EasyTierVpnServiceNotificationTest {
             assertFalse(reconnectingNotification.extras.getBoolean(Notification.EXTRA_SHOW_CHRONOMETER, false))
             assertEquals(1, reconnectingNotification.actions.size)
         } finally {
-            fgService.onDestroy()
+            destroyAndAwait(fgService)
         }
     }
 
@@ -1419,6 +1421,22 @@ class EasyTierVpnServiceNotificationTest {
         val config = Configuration(app.resources.configuration)
         config.setLocale(locale)
         return app.createConfigurationContext(config)
+    }
+
+    private fun destroyAndAwait(service: Service) {
+        service.onDestroy()
+        val scopeField =
+            runCatching { service.javaClass.getDeclaredField("scope").apply { isAccessible = true } }
+                .getOrNull()
+        val serviceScope = scopeField?.get(service) as? CoroutineScope
+        val job = serviceScope?.coroutineContext?.get(Job)
+        if (job != null) {
+            runBlocking {
+                withTimeout(5_000L) {
+                    job.join()
+                }
+            }
+        }
     }
 
     private fun assertNoRawTechnicalTokens(text: String) {
