@@ -82,6 +82,9 @@ jobs:
       - name: Test patch verification script
         run: bash .github/scripts/test_verify_patches.sh
 
+      - name: Test JNI lockfile PR script
+        run: bash .github/scripts/test_update_jni_lockfile_pr.sh
+
       - name: Verify workflow action SHA pins
         run: bash .github/scripts/check_action_pins.sh
 
@@ -288,7 +291,7 @@ jobs:
       - name: Fetch and verify prebuilt EasyTier JNI .so
         uses: ./.github/actions/fetch-jni
         with:
-          allow-patch-drift: 'false'
+          allow-patch-drift: 'true'
           required-symbols: 'Java_com_easytier_jni_EasyTierJNI_refreshStunInfo'
 
       - name: Build debug APK

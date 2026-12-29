@@ -73,14 +73,20 @@ runs:
           exit 1
         fi
 
+        ACTUAL_PATCHES_SHA256="$(compute_patches_sha256 "$PATCHES_DIR")"
         if [ "$ALLOW_PATCH_DRIFT" = "true" ]; then
-          echo "::warning::已显式启用 allow-patch-drift=true，跳过 patches_sha256 漂移校验（仅限维护窗口使用）"
+          if [[ ! "$EXPECTED_PATCHES_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::warning::补丁目录 ($PATCHES_DIR) 与 JNI 锁文件发生漂移（已启用 allow-patch-drift=true）：锁文件 patches_sha256=${EXPECTED_PATCHES_SHA256:-<empty>}，当前计算值=$ACTUAL_PATCHES_SHA256"
+          elif [ "$ACTUAL_PATCHES_SHA256" != "$EXPECTED_PATCHES_SHA256" ]; then
+            echo "::warning::补丁目录 ($PATCHES_DIR) 与 JNI 锁文件发生漂移（已启用 allow-patch-drift=true，继续使用固定 JNI 产物）：锁文件 patches_sha256=$EXPECTED_PATCHES_SHA256，当前计算值=$ACTUAL_PATCHES_SHA256"
+          else
+            echo "patches_sha256 校验通过: $ACTUAL_PATCHES_SHA256"
+          fi
         else
           if [[ ! "$EXPECTED_PATCHES_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::JNI 锁文件缺少合法的 64 位小写 patches_sha256 字段: $LOCKFILE（请先运行 .github/workflows/jni-build.yml 并更新锁文件）"
             exit 1
           fi
-          ACTUAL_PATCHES_SHA256="$(compute_patches_sha256 "$PATCHES_DIR")"
           if [ "$ACTUAL_PATCHES_SHA256" != "$EXPECTED_PATCHES_SHA256" ]; then
             echo "::error::补丁目录 ($PATCHES_DIR) 与 JNI 锁文件发生漂移：锁文件 patches_sha256=$EXPECTED_PATCHES_SHA256，当前计算值=$ACTUAL_PATCHES_SHA256（请重新运行 .github/workflows/jni-build.yml 并更新 $LOCKFILE）"
             exit 1
