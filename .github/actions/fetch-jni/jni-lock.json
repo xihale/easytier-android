@@ -1,11 +1,11 @@
 {
   "repo": "xihale/easytier-android",
-  "tag": "jni-20261228-164e2db",
-  "patches_sha256": "5a0d3225146359711a6f4bbbcc79885fea71d551ab21c6fc6c43b053783a9364",
+  "tag": "jni-20261229-164e2db-fd4efc4d",
+  "patches_sha256": "fd4efc4d7479e1136ddf2030673941f294ecb8c31e1d7c16522421ebc1663283",
   "assets": {
     "arm64-v8a": {
       "name": "libeasytier_android_jni-arm64-v8a.so",
-      "sha256": "7435fce604cc4fd54612e4921a3b0989845178aaabd2944f5808c98985cfe37d"
+      "sha256": "341d962795eeeeb3aa690a3fc58ebd8b20ad4e7178ed299b32b52b55daf1e471"
     }
   }
 }
