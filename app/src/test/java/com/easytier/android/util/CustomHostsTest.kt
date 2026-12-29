@@ -1,5 +1,6 @@
 package com.easytier.android.util
 
+import com.easytier.android.core.validation.ConfigValidator
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -27,6 +28,34 @@ class CustomHostsTest {
         assertFalse(CustomHosts.isValidIp("2001::db8::1"))
         assertFalse(CustomHosts.isValidIp("2001:db8:1:2:3:4:5:6:7"))
         assertFalse(CustomHosts.isValidIp("gggg::1"))
+    }
+
+    @Test
+    fun `isValidIp rejects malformed embedded IPv4 before double colons and accepts valid embedded IPv4 tails`() {
+        val validEmbedded =
+            listOf(
+                "::ffff:192.0.2.1",
+                "::192.0.2.1",
+                "64:ff9b::192.0.2.33",
+                "0:0:0:0:0:ffff:192.0.2.1",
+            )
+        validEmbedded.forEach { ip ->
+            assertTrue("Expected valid embedded IPv4 tail: $ip", CustomHosts.isValidIp(ip))
+            assertEquals(ConfigValidator.isValidIp(ip), CustomHosts.isValidIp(ip))
+        }
+
+        val invalidEmbedded =
+            listOf(
+                "1.2.3.4::",
+                "2001:db8:1.2.3.4::",
+                "1.2.3.4::1",
+                "2001:db8:1.2.3.4::1",
+            )
+        invalidEmbedded.forEach { ip ->
+            assertFalse("Expected invalid embedded IPv4 before double colons: $ip", CustomHosts.isValidIp(ip))
+            assertEquals(ConfigValidator.isValidIp(ip), CustomHosts.isValidIp(ip))
+            assertNull("Expected parseLine to reject $ip", CustomHosts.parseLine("$ip host.local"))
+        }
     }
 
     @Test
