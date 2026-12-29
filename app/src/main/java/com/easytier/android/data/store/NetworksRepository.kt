@@ -96,6 +96,19 @@ class NetworksRepository internal constructor(
         }
     }
 
+    /** Atomically replaces all saved networks in a single DataStore edit transaction. */
+    suspend fun replaceAll(networks: List<SavedNetwork>) {
+        dataStore.edit { prefs ->
+            prefs.clear()
+            decodeCache.clear()
+            for (network in networks) {
+                val encoded = DEFAULT_JSON.encodeToString(network)
+                prefs[stringPreferencesKey(network.id)] = encoded
+                decodeCache[network.id] = CachedEntry(encoded, network)
+            }
+        }
+    }
+
     suspend fun markUsed(
         ids: Collection<String>,
         timestamp: Long = System.currentTimeMillis(),

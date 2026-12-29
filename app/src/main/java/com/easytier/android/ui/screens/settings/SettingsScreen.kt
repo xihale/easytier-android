@@ -105,6 +105,10 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.BuildConfig
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.core.backup.BackupInspection
+import com.easytier.android.core.backup.BackupRestoreManager
+import com.easytier.android.core.backup.BackupSummary
+import com.easytier.android.core.backup.PreparedBackupRestore
 import com.easytier.android.core.vpn.AlwaysOnVpnStatus
 import com.easytier.android.core.vpn.AutoTunnelReadiness
 import com.easytier.android.core.vpn.AutoTunnelService
@@ -189,6 +193,11 @@ class SettingsViewModel internal constructor(
         EasyTierApp
             .get()
             .container.networksRepository.networks
+    },
+    private val backupRestoreManagerProvider: () -> BackupRestoreManager = {
+        EasyTierApp
+            .get()
+            .container.backupRestoreManager
     },
 ) : ViewModel() {
     constructor() : this(
@@ -353,6 +362,30 @@ class SettingsViewModel internal constructor(
 
     private val apkUpdater: ApkUpdater by lazy(apkUpdaterProvider)
 
+    private val backupRestoreManager: BackupRestoreManager by lazy(backupRestoreManagerProvider)
+
+    suspend fun createBackupArchive(passphrase: CharArray?): Result<ByteArray> = backupRestoreManager.createBackup(passphrase)
+
+    suspend fun inspectBackupUri(
+        context: Context,
+        uri: Uri,
+    ): Result<BackupInspection> =
+        withContext(ioDispatcher) {
+            runCatching {
+                val inputStream =
+                    context.contentResolver.openInputStream(uri)
+                        ?: error("Unable to open backup file")
+                inputStream.use { backupRestoreManager.inspectBackup(it).getOrThrow() }
+            }
+        }
+
+    suspend fun prepareBackupRestore(
+        archiveBytes: ByteArray,
+        passphrase: CharArray?,
+    ): Result<PreparedBackupRestore> = backupRestoreManager.prepareRestore(archiveBytes, passphrase)
+
+    suspend fun commitBackupRestore(prepared: PreparedBackupRestore): Result<BackupSummary> = backupRestoreManager.commitRestore(prepared)
+
     val apkDownloadState: StateFlow<ApkDownloadState> by lazy { apkUpdater.state }
 
     fun startApkDownload(info: ReleaseInfo) = apkUpdater.startDownload(info)
@@ -465,6 +498,7 @@ internal enum class AppSettingId {
     DnsUpstream,
     ClashHelp,
     TomlIo,
+    BackupRestore,
     AutoStart,
     ExternalAutomation,
     Sleep,
@@ -566,6 +600,12 @@ internal val APP_SETTINGS_META =
             AppSettingSection.Connection,
             R.string.toml_io_title,
             R.string.settings_keywords_toml_io,
+        ),
+        AppSettingMeta(
+            AppSettingId.BackupRestore,
+            AppSettingSection.Connection,
+            R.string.settings_backup_restore,
+            R.string.settings_keywords_backup_restore,
         ),
         AppSettingMeta(
             AppSettingId.AutoStart,
@@ -847,6 +887,7 @@ internal fun SettingsScreen(
     readAlwaysOnStatus: () -> AlwaysOnVpnStatus = EasyTierVpnService::queryAlwaysOnStatus,
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val networks by vm.networks.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
     val enabledNetworkCount by vm.enabledNetworkCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -860,6 +901,7 @@ internal fun SettingsScreen(
     var showSocks5Dialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
     var showUpdateIntervalDialog by remember { mutableStateOf(false) }
+    var showBackupRestoreSheet by rememberSaveable { mutableStateOf(false) }
     var showPermissionsSheet by rememberSaveable { mutableStateOf(false) }
     var showAlwaysOnSheet by rememberSaveable { mutableStateOf(false) }
     var permissionsSheetError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1094,6 +1136,7 @@ internal fun SettingsScreen(
         }
     val clashSubtitle = stringResource(R.string.settings_clash_help_subtitle)
     val tomlIoSubtitle = stringResource(R.string.settings_toml_io_subtitle)
+    val backupRestoreSubtitle = stringResource(R.string.settings_backup_restore_subtitle)
     val bootSubtitle = stringResource(R.string.settings_start_on_boot_subtitle)
     val quickTileSubtitle = stringResource(R.string.settings_quick_tile_subtitle)
     val logsSubtitle = stringResource(R.string.settings_diagnostic_logs_subtitle)
@@ -1204,6 +1247,7 @@ internal fun SettingsScreen(
             dnsSummary,
             clashSubtitle,
             tomlIoSubtitle,
+            backupRestoreSubtitle,
             bootSubtitle,
             automationSubtitle,
             sleepEntrySubtitle,
@@ -1232,6 +1276,7 @@ internal fun SettingsScreen(
                             AppSettingId.DnsUpstream to "$dnsSummary ${s.dnsServers.joinToString(" ")} $customHostsSearchText",
                             AppSettingId.ClashHelp to clashSubtitle,
                             AppSettingId.TomlIo to tomlIoSubtitle,
+                            AppSettingId.BackupRestore to backupRestoreSubtitle,
                             AppSettingId.AutoStart to bootSubtitle,
                             AppSettingId.ExternalAutomation to automationSubtitle,
                             AppSettingId.Sleep to sleepEntrySubtitle,
@@ -1411,6 +1456,16 @@ internal fun SettingsScreen(
                         subtitle = tomlIoSubtitle,
                         icon = AppIcons.Upload,
                         onClick = onOpenTomlIo,
+                        trailing = { Chevron() },
+                    )
+                }
+
+                AppSettingId.BackupRestore -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_backup_restore),
+                        subtitle = backupRestoreSubtitle,
+                        icon = AppIcons.SettingsBackupRestore,
+                        onClick = { showBackupRestoreSheet = true },
                         trailing = { Chevron() },
                     )
                 }
@@ -1632,6 +1687,7 @@ internal fun SettingsScreen(
                         RenderSettingRow(AppSettingId.DnsUpstream)
                         RenderSettingRow(AppSettingId.ClashHelp)
                         RenderSettingRow(AppSettingId.TomlIo)
+                        RenderSettingRow(AppSettingId.BackupRestore)
                     }
 
                     SectionHeader(
@@ -1734,6 +1790,31 @@ internal fun SettingsScreen(
     }
     if (showLicenseDialog) {
         OssLicensesDialog(onDismiss = { showLicenseDialog = false })
+    }
+    if (showBackupRestoreSheet) {
+        val currentBackupSummary =
+            remember(networks, s) {
+                BackupSummary.from(networks, s)
+            }
+        BackupRestoreSheet(
+            currentSummary = currentBackupSummary,
+            serviceActive = serviceRunning || s.autoTunnelEnabled,
+            hostLifecycleOwner = lifecycleOwner,
+            onCreateBackupBytes = { chars -> vm.createBackupArchive(chars) },
+            onInspectBackupUri = { uri -> vm.inspectBackupUri(context, uri) },
+            onPrepareRestore = { bytes, chars -> vm.prepareBackupRestore(bytes, chars) },
+            onCommitRestore = { prepared -> vm.commitBackupRestore(prepared) },
+            onBackupSaved = {
+                scope.launch {
+                    snackbar.currentSnackbarData?.dismiss()
+                    snackbar.showSnackbar(
+                        message = resources.getString(R.string.backup_saved_snackbar),
+                        duration = SnackbarDuration.Short,
+                    )
+                }
+            },
+            onDismiss = { showBackupRestoreSheet = false },
+        )
     }
     if (showPermissionsSheet) {
         PermissionsBottomSheet(
