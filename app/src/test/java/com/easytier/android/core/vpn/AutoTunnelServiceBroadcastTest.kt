@@ -10,6 +10,7 @@ import com.easytier.android.R
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -108,5 +109,105 @@ class AutoTunnelServiceBroadcastTest {
         } finally {
             controller.destroy()
         }
+    }
+
+    @Test
+    fun `stale worker permission update does not overwrite newer locationReceiver update`() {
+        shadowOf(app).grantPermissions(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+        )
+        setLocationEnabled(true)
+
+        val controller = Robolectric.buildService(AutoTunnelService::class.java).create().startCommand(0, 1)
+        val service = controller.get()
+        val shadowService = shadowOf(service)
+
+        try {
+            val staleGeneration = service.currentNotificationGeneration()
+
+            // Location turns off and locationReceiver updates the notification immediately on the main thread.
+            setLocationEnabled(false)
+            app.sendBroadcast(Intent(LocationManager.MODE_CHANGED_ACTION))
+            shadowOf(app.mainLooper).idle()
+
+            assertEquals(
+                app.getString(R.string.auto_tunnel_notification_location_off),
+                shadowService.lastForegroundNotification
+                    ?.extras
+                    ?.getCharSequence(Notification.EXTRA_TEXT)
+                    ?.toString(),
+            )
+
+            // A worker evaluation that started before MODE_CHANGED_ACTION finishes late with GRANTED.
+            service.postWatchingNotificationUpdate(WifiLocationPermissionState.GRANTED, staleGeneration)
+            shadowOf(app.mainLooper).idle()
+
+            assertEquals(
+                app.getString(R.string.auto_tunnel_notification_location_off),
+                shadowService.lastForegroundNotification
+                    ?.extras
+                    ?.getCharSequence(Notification.EXTRA_TEXT)
+                    ?.toString(),
+            )
+
+            // Even if a worker runnable is already queued on mainHandler before a newer main-thread update,
+            // incrementing the generation drops the queued stale runnable when the looper drains.
+            val queuedGeneration = service.currentNotificationGeneration()
+            service.postWatchingNotificationUpdate(WifiLocationPermissionState.GRANTED, queuedGeneration)
+            controller.startCommand(0, 2)
+            shadowOf(app.mainLooper).idle()
+
+            assertEquals(
+                app.getString(R.string.auto_tunnel_notification_location_off),
+                shadowService.lastForegroundNotification
+                    ?.extras
+                    ?.getCharSequence(Notification.EXTRA_TEXT)
+                    ?.toString(),
+            )
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test
+    fun `onDestroy cancels queued notification callbacks and ignores late worker updates`() {
+        shadowOf(app).grantPermissions(
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+        )
+        setLocationEnabled(true)
+
+        val controller = Robolectric.buildService(AutoTunnelService::class.java).create().startCommand(0, 1)
+        val service = controller.get()
+        val shadowService = shadowOf(service)
+
+        assertEquals(
+            app.getString(R.string.auto_tunnel_notification_watching),
+            shadowService.lastForegroundNotification
+                ?.extras
+                ?.getCharSequence(Notification.EXTRA_TEXT)
+                ?.toString(),
+        )
+
+        val generationBeforeDestroy = service.currentNotificationGeneration()
+        service.postWatchingNotificationUpdate(
+            WifiLocationPermissionState.LOCATION_SERVICES_OFF,
+            generationBeforeDestroy,
+        )
+
+        controller.destroy()
+        shadowOf(app.mainLooper).idle()
+
+        assertNull(shadowService.lastForegroundNotification)
+
+        // Late worker callbacks after onDestroy must also be ignored.
+        service.postWatchingNotificationUpdate(
+            WifiLocationPermissionState.DENIED,
+            service.currentNotificationGeneration(),
+        )
+        shadowOf(app.mainLooper).idle()
+
+        assertNull(shadowService.lastForegroundNotification)
     }
 }
