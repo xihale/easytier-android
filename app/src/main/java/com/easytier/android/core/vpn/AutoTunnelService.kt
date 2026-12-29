@@ -44,6 +44,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * 物理网络能力的轻量摘要，仅保留自动隧道决策所需字段，
@@ -67,10 +68,10 @@ internal class AutoTunnelNetworkPipeline(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val ssidFallbackCoalesceMs: Long = DEFAULT_SSID_FALLBACK_COALESCE_MS,
-    private val hasLocationPermission: () -> Boolean,
+    private val readLocationPermissionState: () -> WifiLocationPermissionState,
     private val isOwnTunEstablished: () -> Boolean,
     private val readFallbackWifiSsid: () -> String?,
-    private val onLocationPermissionEvaluated: (Boolean) -> Unit = {},
+    private val onLocationPermissionEvaluated: (WifiLocationPermissionState) -> Unit = {},
     private val onSnapshot: (AutoTunnelNetworkState) -> Unit,
 ) {
     private val stateLock = Any()
@@ -163,8 +164,9 @@ internal class AutoTunnelNetworkPipeline(
     }
 
     private suspend fun buildCurrentNetworkState(): AutoTunnelNetworkState {
-        var locationGranted = hasLocationPermission()
-        onLocationPermissionEvaluated(locationGranted)
+        var permissionState = readLocationPermissionState()
+        onLocationPermissionEvaluated(permissionState)
+        var locationGranted = permissionState.isReady
         var (selectedSummary, otherVpnActive) = snapshotTrackedState()
 
         if (needsFallbackSsidRead(selectedSummary, locationGranted)) {
@@ -173,8 +175,9 @@ internal class AutoTunnelNetworkPipeline(
             }
             // 吸收合并窗口内已到达的合并信号，避免紧接着重复执行回退读取
             refreshChannel.tryReceive()
-            locationGranted = hasLocationPermission()
-            onLocationPermissionEvaluated(locationGranted)
+            permissionState = readLocationPermissionState()
+            onLocationPermissionEvaluated(permissionState)
+            locationGranted = permissionState.isReady
             val refreshed = snapshotTrackedState()
             selectedSummary = refreshed.first
             otherVpnActive = refreshed.second
@@ -307,17 +310,26 @@ class AutoTunnelService : Service() {
     private var locationReceiverRegistered = false
     private val foregroundTextCache = ForegroundNotificationTextCache()
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val notificationGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var isDestroyed = false
+
+    internal fun currentNotificationGeneration(): Long = notificationGeneration.get()
 
     /**
-     * 后台协程（网络管线回调、设置/VPN 状态收集器）不得直接更新前台通知：
-     * 与主线程广播接收器的更新并发时会乱序覆盖。统一投递到主线程，
-     * 且投递时重新计算文案，保证最终通知始终反映最新权限状态。
+     * 后台协程（网络管线回调）不得直接更新前台通知：
+     * 与主线程生命周期/广播接收器的更新并发时会乱序覆盖。统一携带工作线程评估结果与代际号投递到主线程，
+     * 避免在主线程重复执行定位 Binder IPC，同时丢弃过期或销毁后的回调。
      */
-    private fun refreshWatchingTextOnMainThread() {
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            enterForeground(buildWatchingNotificationText())
-        } else {
-            mainHandler.post { enterForeground(buildWatchingNotificationText()) }
+    internal fun postWatchingNotificationUpdate(
+        readiness: WifiLocationPermissionState,
+        generation: Long,
+    ) {
+        if (isDestroyed || notificationGeneration.get() != generation) return
+        mainHandler.post {
+            if (isDestroyed || notificationGeneration.get() != generation) return@post
+            enterForeground(buildWatchingNotificationText(readiness))
         }
     }
 
@@ -345,6 +357,7 @@ class AutoTunnelService : Service() {
     ): Int {
         if (intent?.action == ACTION_STOP) {
             Log.i(TAG, "收到通知栏停止自动隧道指令")
+            notificationGeneration.incrementAndGet()
             enterForeground(getString(R.string.auto_tunnel_notification_stopping), force = true)
             startGate.clearPendingStart()
             val app = applicationContext as? EasyTierApp
@@ -363,11 +376,13 @@ class AutoTunnelService : Service() {
         }
 
         if (startGate.consumePendingStop()) {
+            notificationGeneration.incrementAndGet()
             enterForeground(getString(R.string.auto_tunnel_notification_stopping), force = true)
             stopSelf()
             return START_NOT_STICKY
         }
 
+        notificationGeneration.incrementAndGet()
         enterForeground(buildWatchingNotificationText(), force = true)
         ensureMonitoringStarted()
         return START_STICKY
@@ -420,19 +435,23 @@ class AutoTunnelService : Service() {
         }
 
         if (networkPipeline == null) {
+            val evaluatedGeneration = AtomicLong(0L)
             networkPipeline =
                 AutoTunnelNetworkPipeline(
                     scope = scope,
                     ioDispatcher = Dispatchers.IO,
-                    hasLocationPermission = { WifiSsidHelper.permissionState(this).isReady },
+                    readLocationPermissionState = {
+                        evaluatedGeneration.set(notificationGeneration.get())
+                        WifiSsidHelper.permissionState(this)
+                    },
                     isOwnTunEstablished = {
                         app.isContainerInitialized &&
                             app.container.isVpnControllerInitialized &&
                             app.container.vpnController.isTunEstablished()
                     },
                     readFallbackWifiSsid = { WifiSsidHelper.readCurrentWifiSsid(this) },
-                    onLocationPermissionEvaluated = { _ ->
-                        refreshWatchingTextOnMainThread()
+                    onLocationPermissionEvaluated = { readiness ->
+                        postWatchingNotificationUpdate(readiness, evaluatedGeneration.get())
                     },
                     onSnapshot = { snapshot ->
                         activeCoordinator.updateNetworkState(snapshot)
@@ -453,7 +472,6 @@ class AutoTunnelService : Service() {
                                 return@collect
                             }
                             activeCoordinator.updateConfig(config)
-                            refreshWatchingTextOnMainThread()
                             activePipeline.requestRefresh()
                         }
                 }
@@ -588,6 +606,7 @@ class AutoTunnelService : Service() {
                         action == LocationManager.PROVIDERS_CHANGED_ACTION ||
                             (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && action == LocationManager.MODE_CHANGED_ACTION)
                     if (!isLocationStateAction) return
+                    notificationGeneration.incrementAndGet()
                     enterForeground(buildWatchingNotificationText())
                     networkPipeline?.requestRefresh()
                 }
@@ -720,6 +739,9 @@ class AutoTunnelService : Service() {
     }
 
     override fun onDestroy() {
+        isDestroyed = true
+        notificationGeneration.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
         startGate.clearPendingStart()
         if (callbacksRegistered) {
             callbacksRegistered = false

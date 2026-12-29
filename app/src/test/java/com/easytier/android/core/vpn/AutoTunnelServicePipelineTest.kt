@@ -59,7 +59,7 @@ class AutoTunnelServicePipelineTest {
                     scope = this,
                     ioDispatcher = ioDispatcher,
                     ssidFallbackCoalesceMs = 100L,
-                    hasLocationPermission = { true },
+                    readLocationPermissionState = { WifiLocationPermissionState.GRANTED },
                     isOwnTunEstablished = { false },
                     readFallbackWifiSsid = {
                         fallbackReads++
@@ -110,7 +110,7 @@ class AutoTunnelServicePipelineTest {
                     scope = this,
                     ioDispatcher = ioDispatcher,
                     ssidFallbackCoalesceMs = 100L,
-                    hasLocationPermission = { true },
+                    readLocationPermissionState = { WifiLocationPermissionState.GRANTED },
                     isOwnTunEstablished = { false },
                     readFallbackWifiSsid = {
                         fallbackReads++
@@ -150,6 +150,53 @@ class AutoTunnelServicePipelineTest {
             assertEquals(1, snapshots.size)
             assertTrue(snapshots.single().hasValidatedInternet)
             assertEquals("Airport_Free", snapshots.single().wifiSsid)
+
+            pipeline.close()
+        }
+
+    @Test
+    fun `pipeline evaluates permission state once per pass and forwards readiness to callback`() =
+        runTest {
+            val ioDispatcher = StandardTestDispatcher(testScheduler)
+            var currentState = WifiLocationPermissionState.LOCATION_SERVICES_OFF
+            var permissionChecks = 0
+            val evaluatedStates = mutableListOf<WifiLocationPermissionState>()
+            val snapshots = mutableListOf<AutoTunnelNetworkState>()
+            val pipeline =
+                AutoTunnelNetworkPipeline(
+                    scope = this,
+                    ioDispatcher = ioDispatcher,
+                    ssidFallbackCoalesceMs = 0L,
+                    readLocationPermissionState = {
+                        permissionChecks++
+                        currentState
+                    },
+                    isOwnTunEstablished = { false },
+                    readFallbackWifiSsid = { null },
+                    onLocationPermissionEvaluated = { evaluatedStates.add(it) },
+                    onSnapshot = { snapshots.add(it) },
+                )
+            pipeline.start()
+
+            val expectedOrder =
+                listOf(
+                    WifiLocationPermissionState.LOCATION_SERVICES_OFF,
+                    WifiLocationPermissionState.FOREGROUND_ONLY,
+                    WifiLocationPermissionState.DENIED,
+                    WifiLocationPermissionState.GRANTED,
+                )
+            for (state in expectedOrder) {
+                currentState = state
+                pipeline.requestRefresh()
+                runCurrent()
+            }
+
+            assertEquals(expectedOrder.size, permissionChecks)
+            assertEquals(expectedOrder, evaluatedStates)
+            assertEquals(
+                expectedOrder.map { it.isReady },
+                snapshots.map { it.locationPermissionGranted },
+            )
 
             pipeline.close()
         }
