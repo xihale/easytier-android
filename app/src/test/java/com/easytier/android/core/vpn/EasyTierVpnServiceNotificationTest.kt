@@ -58,6 +58,7 @@ class EasyTierVpnServiceNotificationTest {
         notificationManager = app.getSystemService(NotificationManager::class.java)
         app.container.diagnosticLogStore.clear()
         notificationManager.cancelAll()
+        VpnAlertNotifications.resetPermissionAlertDeduplication()
         shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
 
@@ -1203,6 +1204,81 @@ class EasyTierVpnServiceNotificationTest {
                 controller.shutdown()
             }
         }
+
+    @Test
+    fun onRevokePostsLocalizedAlertTargetingTrampolineWhenNotificationsEnabled() {
+        val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        try {
+            service.onRevoke()
+
+            val alert = shadowOf(notificationManager).getNotification(VpnAlertNotifications.PERMISSION_NOTIFICATION_ID)
+            assertNotNull(alert)
+            assertEquals(VpnAlertNotifications.CHANNEL_ALERT_ID, alert!!.channelId)
+
+            val expectedTitle = app.getString(R.string.vpn_revoked_alert_title)
+            val expectedText = app.getString(R.string.vpn_revoked_alert_text)
+            assertEquals(expectedTitle, alert.extras.getCharSequence(Notification.EXTRA_TITLE)?.toString())
+            assertEquals(expectedText, alert.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString())
+            assertEquals(expectedText, alert.extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString())
+            val targetIntent = shadowOf(alert.contentIntent).savedIntent
+            assertEquals(VpnGrantTrampolineActivity::class.java.name, targetIntent.component?.className)
+
+            val enContext = localizedContext(Locale.ENGLISH)
+            val zhContext = localizedContext(Locale.SIMPLIFIED_CHINESE)
+            listOf(
+                enContext.getString(R.string.vpn_revoked_alert_title),
+                enContext.getString(R.string.vpn_revoked_alert_text),
+                zhContext.getString(R.string.vpn_revoked_alert_title),
+                zhContext.getString(R.string.vpn_revoked_alert_text),
+            ).forEach { assertNoRawTechnicalTokens(it) }
+        } finally {
+            service.onDestroy()
+        }
+    }
+
+    @Test
+    fun onRevokeAndFailureAlertLogWarningWithoutThrowingWhenNotificationsDisabled() {
+        shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        try {
+            service.onRevoke()
+            service.postFailureNotification(IllegalStateException("raw establish failure"))
+
+            assertTrue(shadowOf(notificationManager).allNotifications.isEmpty())
+            val warnLogs =
+                app.container.diagnosticLogStore.entries.value.filter {
+                    it.level == DiagnosticLogLevel.WARN && it.tag == "EasyTierVpnService"
+                }
+            assertTrue(
+                "Expected warning logs when notifications are disabled, got: $warnLogs",
+                warnLogs.count { it.message.contains("通知权限未授予") } >= 2,
+            )
+        } finally {
+            service.onDestroy()
+        }
+    }
+
+    @Test
+    fun onRevokeDeduplicatesOverlappingPermissionAlertsWithinWindow() {
+        val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+        try {
+            val firstTitle = "existing-permission-alert"
+            assertTrue(
+                VpnAlertNotifications.postPermissionAlert(
+                    context = app,
+                    title = firstTitle,
+                    message = "existing-message",
+                ),
+            )
+            notificationManager.cancelAll()
+
+            service.onRevoke()
+
+            assertNull(shadowOf(notificationManager).getNotification(VpnAlertNotifications.PERMISSION_NOTIFICATION_ID))
+        } finally {
+            service.onDestroy()
+        }
+    }
 
     @Test
     fun foregroundServiceNullTextFallbackUsesBigTextStyle() {

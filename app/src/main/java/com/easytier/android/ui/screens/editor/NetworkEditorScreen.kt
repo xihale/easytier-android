@@ -842,6 +842,11 @@ class EditorViewModel internal constructor(
     }
 }
 
+internal const val EDITOR_TAB_BASIC = 0
+internal const val EDITOR_TAB_ADVANCED = 1
+internal const val EDITOR_TAB_PORT_FORWARD = 2
+internal const val EDITOR_FOCUS_MAGIC_DNS = "magic_dns"
+
 /** 网络编辑页（支持跨 Tab 即时搜索、滑动分页、列表条目点按修改、分组折叠）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -849,6 +854,8 @@ fun NetworkEditorScreen(
     container: AppContainer,
     networkId: String?,
     onBack: () -> Unit,
+    initialTab: Int = EDITOR_TAB_BASIC,
+    initialFocus: String? = null,
     onSaved: (EditorSaveResult) -> Unit = { _ -> onBack() },
     onOpenExportToml: ((SavedNetwork) -> Unit)? = null,
     onOpenClashHelp: (() -> Unit)? = null,
@@ -869,7 +876,10 @@ fun NetworkEditorScreen(
     val context = LocalContext.current
     val haptics = rememberHaptics()
 
-    val pagerState = rememberPagerState(pageCount = { 3 })
+    val pagerState = rememberPagerState(initialPage = initialTab.coerceIn(0, 2), pageCount = { 3 })
+    var pendingFocusMagicDns by rememberSaveable(networkId, initialFocus) {
+        mutableStateOf(initialFocus == EDITOR_FOCUS_MAGIC_DNS)
+    }
     val basicScroll = rememberScrollState()
     val advancedScroll = rememberScrollState()
     val pfScroll = rememberScrollState()
@@ -1268,6 +1278,8 @@ fun NetworkEditorScreen(
                                                 update = vm::update,
                                                 validation = validationCallbacks,
                                                 splitTunnel = splitTunnelState,
+                                                focusMagicDns = pendingFocusMagicDns,
+                                                onMagicDnsFocused = { pendingFocusMagicDns = false },
                                             )
                                             Spacer(Modifier.height(24.dp))
                                         }

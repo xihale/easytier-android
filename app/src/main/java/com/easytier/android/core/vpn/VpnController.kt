@@ -1225,7 +1225,10 @@ class VpnController internal constructor(
                                 !connectivityMonitor.hasPhysicalNetwork.value &&
                                 requiresPhysicalNetworkConfigs(runningConfigs.values)
                             ) {
-                                emitServiceError(platform.getString(R.string.error_network_lost))
+                                emitServiceError(
+                                    message = platform.getString(R.string.error_network_lost),
+                                    postBackgroundAlert = false,
+                                )
                             }
                         }
                 } else if (online) {
@@ -2551,7 +2554,12 @@ class VpnController internal constructor(
         checkStartPreconditions(enabledNetworks)?.let { message ->
             return Result.failure(IllegalStateException(message))
         }
-        startServiceAsync(enabledNetworks, notifyBackgroundError = true, persistentMode = false)
+        startServiceAsync(
+            enabledNetworks,
+            notifyBackgroundError = true,
+            persistentMode = false,
+            notifyBackgroundAlert = true,
+        )
         return Result.success(Unit)
     }
 
@@ -2963,6 +2971,7 @@ class VpnController internal constructor(
                 targetNetworks,
                 notifyBackgroundError = true,
                 persistentMode = false,
+                notifyBackgroundAlert = true,
             )
                 ?: return Result.failure(
                     IllegalStateException(platform.getString(R.string.error_no_enabled_networks)),
@@ -3517,13 +3526,16 @@ class VpnController internal constructor(
         publishTileRuntimeContext()
     }
 
-    private fun emitServiceError(message: String) {
+    private fun emitServiceError(
+        message: String,
+        postBackgroundAlert: Boolean = true,
+    ) {
         serviceErrorSeq.incrementAndGet()
         platform.logE(TAG, message)
         _serviceErrors.tryEmit(message)
         if (notifyBackgroundErrors && _serviceErrors.subscriptionCount.value == 0) {
             platform.showToast(message)
-            if (notifyBackgroundErrorAlert) {
+            if (postBackgroundAlert && notifyBackgroundErrorAlert) {
                 platform.postVpnFailureAlert(
                     title = platform.getString(R.string.vpn_alert_title),
                     message = message,

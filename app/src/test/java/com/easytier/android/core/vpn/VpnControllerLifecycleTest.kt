@@ -19,6 +19,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.onSubscription
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -2192,6 +2193,140 @@ class VpnControllerLifecycleTest {
                 if (!allowFinish.isCompleted) allowFinish.complete(Unit)
                 controller.shutdown()
                 engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `startService fatal background error posts failure alert when no UI collector is active`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-bg-fail")
+            val harness =
+                EngineHarness(
+                    onRunInstance = { -1 },
+                    lastErrorMessage = "fatal-engine-error",
+                    initialNetworks = listOf(net),
+                )
+            try {
+                assertTrue(harness.controller.startService(listOf(net)).isSuccess)
+                withTimeout(3_000L) {
+                    while (harness.failureAlerts.isEmpty()) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(1, harness.failureAlerts.size)
+                assertEquals("res_${R.string.vpn_alert_title}", harness.failureAlerts.single().first)
+                assertEquals("res_${R.string.error_instance_start_failed}", harness.failureAlerts.single().second)
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `startServiceAndAwait fatal background error posts failure alert when no UI collector is active`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-await-fail")
+            val harness =
+                EngineHarness(
+                    onRunInstance = { -1 },
+                    lastErrorMessage = "fatal-await-error",
+                    initialNetworks = listOf(net),
+                )
+            try {
+                val result = harness.controller.startServiceAndAwait(listOf(net))
+                assertTrue(result.isFailure)
+                assertEquals(1, harness.failureAlerts.size)
+                assertEquals("res_${R.string.vpn_alert_title}", harness.failureAlerts.single().first)
+                assertEquals("res_${R.string.error_instance_start_failed}", harness.failureAlerts.single().second)
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `foreground serviceErrors collector receives error without posting background failure alert`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-fg-fail")
+            val harness =
+                EngineHarness(
+                    onRunInstance = { -1 },
+                    lastErrorMessage = "fg-engine-error",
+                    initialNetworks = listOf(net),
+                )
+            val collected = Collections.synchronizedList(mutableListOf<String>())
+            val subscribed = CompletableDeferred<Unit>()
+            val collectorJob =
+                launch(Dispatchers.Default) {
+                    harness.controller.serviceErrors
+                        .onSubscription { subscribed.complete(Unit) }
+                        .collect { collected.add(it) }
+                }
+            try {
+                withTimeout(2_000L) { subscribed.await() }
+                val result = harness.controller.startServiceAndAwait(listOf(net))
+                assertTrue(result.isFailure)
+                withTimeout(2_000L) {
+                    while (collected.isEmpty()) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(listOf("res_${R.string.error_instance_start_failed}"), collected)
+                assertTrue(harness.failureAlerts.isEmpty())
+                assertTrue(harness.toastMessages.isEmpty())
+            } finally {
+                collectorJob.cancel()
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `transient error_network_lost while service remains active does not post failure alert`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-offline-transient")
+            val harness =
+                EngineHarness(
+                    onRunInstance = { 0 },
+                    initialNetworks = listOf(net),
+                )
+            try {
+                assertTrue(harness.controller.startService(listOf(net)).isSuccess)
+                withTimeout(3_000L) {
+                    while (!harness.controller.runningConfigsSnapshot().containsKey(net.id)) {
+                        delay(10L)
+                    }
+                }
+                harness.online.value = false
+                withTimeout(4_000L) {
+                    while (!harness.toastMessages.contains("res_${R.string.error_network_lost}")) {
+                        delay(20L)
+                    }
+                }
+                assertTrue(harness.controller.serviceRunning.value)
+                assertTrue(
+                    "Expected no failure alert for transient offline warning, got: ${harness.failureAlerts}",
+                    harness.failureAlerts.isEmpty(),
+                )
+            } finally {
+                harness.close()
+            }
+        }
+
+    @Test
+    fun `boot recovery suppresses background failure alerts on error`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-boot-fail")
+            val harness =
+                EngineHarness(
+                    onRunInstance = { -1 },
+                    lastErrorMessage = "boot-engine-error",
+                    initialNetworks = listOf(net),
+                )
+            try {
+                harness.controller.startServiceWithNetworksAndAwait(listOf(net))
+                delay(100L)
+                assertTrue(harness.failureAlerts.isEmpty())
+                assertTrue(harness.toastMessages.isEmpty())
+            } finally {
+                harness.close()
             }
         }
 

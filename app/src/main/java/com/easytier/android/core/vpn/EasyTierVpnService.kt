@@ -748,6 +748,7 @@ class EasyTierVpnService : VpnService() {
         stopVpn()
         // VPN 被挤掉即整体收摊：核心实例一起停，进程不留在后台空转、不再阻碍系统休眠
         stopAllExternally(TAG)
+        postRevokedNotification()
         stopSelf()
     }
 
@@ -807,6 +808,19 @@ class EasyTierVpnService : VpnService() {
     }
 
     // --- 通知 ---
+
+    /** VPN 权限被系统或其他 VPN 撤销时的告警通知：点按重新授权并重连。无通知权限时降级记录告警日志。 */
+    internal fun postRevokedNotification() {
+        VpnAlertNotifications.postPermissionAlert(
+            context = this,
+            title = getString(R.string.vpn_revoked_alert_title),
+            message = getString(R.string.vpn_revoked_alert_text),
+            onLogWarn = { warnMsg ->
+                Log.w(TAG, warnMsg)
+                logDiagnosticW(warnMsg)
+            },
+        )
+    }
 
     /** 失败通知：点按按当前模式重试，或通过操作按钮直接查看诊断日志。无通知权限时静默放弃。 */
     internal fun postFailureNotification(cause: Throwable) {

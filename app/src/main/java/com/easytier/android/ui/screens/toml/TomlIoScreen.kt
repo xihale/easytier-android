@@ -124,6 +124,29 @@ import com.easytier.android.ui.components.SkeletonCodeLines
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.networks.DirectImportReviewReason
+import com.easytier.android.ui.theme.ErrorContainer
+import com.easytier.android.ui.theme.ErrorContainerDark
+import com.easytier.android.ui.theme.OnErrorContainer
+import com.easytier.android.ui.theme.OnErrorContainerDark
+import com.easytier.android.ui.theme.OnStatusSuccessContainer
+import com.easytier.android.ui.theme.OnStatusSuccessContainerDark
+import com.easytier.android.ui.theme.OnStatusWarningContainer
+import com.easytier.android.ui.theme.OnStatusWarningContainerDark
+import com.easytier.android.ui.theme.OnSurface
+import com.easytier.android.ui.theme.OnSurfaceVariant
+import com.easytier.android.ui.theme.OnSurfaceVariantDark
+import com.easytier.android.ui.theme.Primary
+import com.easytier.android.ui.theme.StatusSuccessContainer
+import com.easytier.android.ui.theme.StatusSuccessContainerDark
+import com.easytier.android.ui.theme.StatusWarning
+import com.easytier.android.ui.theme.StatusWarningContainer
+import com.easytier.android.ui.theme.StatusWarningContainerDark
+import com.easytier.android.ui.theme.StatusWarningDark
+import com.easytier.android.ui.theme.Surface
+import com.easytier.android.ui.theme.SurfaceContainerLow
+import com.easytier.android.ui.theme.SurfaceContainerLowDark
+import com.easytier.android.ui.theme.SurfaceVariantDark
+import com.easytier.android.ui.theme.Tertiary
 import com.easytier.android.util.Format
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
@@ -184,44 +207,44 @@ internal data class TomlPalette(
 
 internal val LightTomlPalette =
     TomlPalette(
-        codeBg = Color(0xFFF8F9FB),
-        codeFg = Color(0xFF181A1F),
-        codeMuted = Color(0xFF8A919E),
-        lineNumberFg = Color(0xFF9CA3AF),
-        sectionFg = Color(0xFF2E7CF6),
-        stringFg = Color(0xFF0D9488),
-        numberFg = Color(0xFFD97706),
+        codeBg = SurfaceContainerLow,
+        codeFg = OnSurface,
+        codeMuted = OnSurfaceVariant,
+        lineNumberFg = OnSurfaceVariant,
+        sectionFg = Primary,
+        stringFg = Tertiary,
+        numberFg = StatusWarning,
         boolFg = Color(0xFF4F46E5),
         trackBg = Color(0xFFEAEDF2),
-        activePillBg = Color(0xFFFFFFFF),
+        activePillBg = Surface,
         secondaryButtonBg = Color(0xFFEAEDF2),
-        validBg = Color(0xFFDCFCE7),
-        validFg = Color(0xFF16A34A),
-        warningBg = Color(0xFFFEF3C7),
-        warningFg = Color(0xFFB45309),
-        errorBg = Color(0xFFFEE2E2),
-        errorFg = Color(0xFFDC2626),
+        validBg = StatusSuccessContainer,
+        validFg = OnStatusSuccessContainer,
+        warningBg = StatusWarningContainer,
+        warningFg = OnStatusWarningContainer,
+        errorBg = ErrorContainer,
+        errorFg = OnErrorContainer,
     )
 
 internal val DarkTomlPalette =
     TomlPalette(
-        codeBg = Color(0xFF1C1F26),
+        codeBg = SurfaceContainerLowDark,
         codeFg = Color(0xFFE5E7EB),
-        codeMuted = Color(0xFF7D8594),
-        lineNumberFg = Color(0xFF5A606D),
+        codeMuted = OnSurfaceVariantDark,
+        lineNumberFg = OnSurfaceVariantDark,
         sectionFg = Color(0xFF7CB0FF),
         stringFg = Color(0xFF5EEAD4),
-        numberFg = Color(0xFFFBBF24),
+        numberFg = StatusWarningDark,
         boolFg = Color(0xFFA5B4FC),
-        trackBg = Color(0xFF1C1F26),
+        trackBg = SurfaceContainerLowDark,
         activePillBg = Color(0xFF2B303B),
-        secondaryButtonBg = Color(0xFF232730),
-        validBg = Color(0xFF0D2F22),
-        validFg = Color(0xFF34D399),
-        warningBg = Color(0xFF33250B),
-        warningFg = Color(0xFFFBBF24),
-        errorBg = Color(0xFF331414),
-        errorFg = Color(0xFFF87171),
+        secondaryButtonBg = SurfaceVariantDark,
+        validBg = StatusSuccessContainerDark,
+        validFg = OnStatusSuccessContainerDark,
+        warningBg = StatusWarningContainerDark,
+        warningFg = OnStatusWarningContainerDark,
+        errorBg = ErrorContainerDark,
+        errorFg = OnErrorContainerDark,
     )
 
 private val MonoCodeStyle =

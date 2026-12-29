@@ -83,6 +83,8 @@ import com.easytier.android.data.store.NetworksRepository
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.nav.TopDestination
+import com.easytier.android.ui.screens.editor.EDITOR_FOCUS_MAGIC_DNS
+import com.easytier.android.ui.screens.editor.EDITOR_TAB_ADVANCED
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
 import com.easytier.android.ui.screens.networks.DirectImportReviewReason
 import com.easytier.android.ui.screens.networks.NetworksScreen
@@ -572,7 +574,11 @@ internal fun EasyTierAppNavHost(
             SubpageContainer {
                 DnsSettingsScreen(
                     onBack = { rootNavController.popBackStack() },
-                    onOpenNetworkEditor = { networkId -> rootNavController.navigate("editor/$networkId") },
+                    onOpenNetworkEditor = { networkId ->
+                        rootNavController.navigate(
+                            "editor/$networkId?tab=$EDITOR_TAB_ADVANCED&focus=$EDITOR_FOCUS_MAGIC_DNS",
+                        )
+                    },
                     onOpenNetworks = {
                         if (rootNavController.currentDestination?.route != TOP_LEVEL_SHELL_ROUTE) {
                             rootNavController.navigate(TOP_LEVEL_SHELL_ROUTE) {
@@ -795,13 +801,34 @@ internal fun EasyTierAppNavHost(
                 )
             }
         }
-        composable("editor/{networkId}") { entry ->
+        composable(
+            route = "editor/{networkId}?tab={tab}&focus={focus}",
+            arguments =
+                listOf(
+                    navArgument("networkId") {
+                        type = NavType.StringType
+                    },
+                    navArgument("tab") {
+                        type = NavType.IntType
+                        defaultValue = 0
+                    },
+                    navArgument("focus") {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+        ) { entry ->
             SubpageContainer {
                 // "new" 是新建哨兵值，转成 null；否则 get("new") 查不到导致空渲染（黑屏）
                 val id = entry.arguments?.getString("networkId")?.takeIf { it != "new" }
+                val initialTab = entry.arguments?.getInt("tab") ?: 0
+                val initialFocus = entry.arguments?.getString("focus")
                 NetworkEditorScreen(
                     container = container,
                     networkId = id,
+                    initialTab = initialTab,
+                    initialFocus = initialFocus,
                     onSaved = { result ->
                         if (result.deferredOnRunningNetwork) {
                             pendingDeferredSaveNetworkId = result.networkId

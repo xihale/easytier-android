@@ -72,6 +72,8 @@ import com.easytier.android.ui.screens.status.StatusScreenContent
 import com.easytier.android.ui.screens.status.StatusUiState
 import com.easytier.android.ui.screens.status.SubnetRoutesSheet
 import com.easytier.android.ui.screens.status.projectLocalNodes
+import com.easytier.android.ui.screens.toml.DarkTomlPalette
+import com.easytier.android.ui.screens.toml.LightTomlPalette
 import com.easytier.android.ui.theme.Background
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.ui.theme.OnPrimary
@@ -230,6 +232,40 @@ class AccessibilityContractTest {
         assertEquals(Color(0xFF2DD4BF), TertiaryDark)
         assertEquals(Color(0xFF34D399), StatusSuccessDark)
         assertEquals(Color(0xFFFBBF24), StatusWarningDark)
+    }
+
+    @Test
+    fun tomlPalettes_meetWcagAaContrast_inLightAndDark() {
+        val palettes =
+            listOf(
+                Triple("LightTomlPalette", LightTomlPalette, Surface),
+                Triple("DarkTomlPalette", DarkTomlPalette, SurfaceDark),
+            )
+
+        for ((name, palette, cardSurface) in palettes) {
+            val pairs =
+                listOf(
+                    "codeFg on codeBg" to (palette.codeFg to palette.codeBg),
+                    "codeMuted on codeBg" to (palette.codeMuted to palette.codeBg),
+                    "lineNumberFg on codeBg" to (palette.lineNumberFg to palette.codeBg),
+                    "sectionFg on codeBg" to (palette.sectionFg to palette.codeBg),
+                    "stringFg on codeBg" to (palette.stringFg to palette.codeBg),
+                    "numberFg on codeBg" to (palette.numberFg to palette.codeBg),
+                    "boolFg on codeBg" to (palette.boolFg to palette.codeBg),
+                    "validFg on validBg" to (palette.validFg to palette.validBg),
+                    "warningFg on warningBg" to (palette.warningFg to palette.warningBg),
+                    "errorFg on errorBg" to (palette.errorFg to palette.errorBg),
+                    "validFg on secondaryButtonBg" to (palette.validFg to palette.secondaryButtonBg),
+                    "errorFg on cardSurface" to (palette.errorFg to cardSurface),
+                    "warningFg on cardSurface" to (palette.warningFg to cardSurface),
+                    "codeMuted on cardSurface" to (palette.codeMuted to cardSurface),
+                )
+
+            for ((label, colors) in pairs) {
+                val ratio = contrastRatio(colors.first, colors.second)
+                assertTrue("$name $label contrast $ratio < 4.5", ratio >= 4.5)
+            }
+        }
     }
 
     @Test
