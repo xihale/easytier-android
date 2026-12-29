@@ -270,15 +270,29 @@ internal class ForegroundNotificationTextCache {
     }
 }
 
-/** 根据 Wi-Fi 就绪状态映射前台常驻通知文案资源。 */
+/** 根据统一自动隧道就绪状态映射前台常驻通知文案资源。 */
+@StringRes
+internal fun watchingNotificationTextRes(readiness: AutoTunnelReadiness): Int =
+    when (readiness) {
+        AutoTunnelReadiness.WATCHING -> R.string.auto_tunnel_notification_watching
+        AutoTunnelReadiness.LOCATION_SERVICES_OFF -> R.string.auto_tunnel_notification_location_off
+        AutoTunnelReadiness.FOREGROUND_ONLY -> R.string.auto_tunnel_notification_foreground_only
+        AutoTunnelReadiness.DENIED -> R.string.auto_tunnel_notification_transport_only
+        AutoTunnelReadiness.NO_ENABLED_NETWORK -> R.string.auto_tunnel_notification_no_network
+        AutoTunnelReadiness.NO_TRIGGERS_ENABLED -> R.string.auto_tunnel_notification_no_triggers
+        AutoTunnelReadiness.OFF -> R.string.auto_tunnel_notification_stopping
+    }
+
+/** 根据 Wi-Fi 就绪状态映射前台常驻通知文案资源（保留兼容入口，委托至统一就绪模型）。 */
 @StringRes
 internal fun watchingNotificationTextRes(readiness: WifiLocationPermissionState): Int =
-    when (readiness) {
-        WifiLocationPermissionState.GRANTED -> R.string.auto_tunnel_notification_watching
-        WifiLocationPermissionState.LOCATION_SERVICES_OFF -> R.string.auto_tunnel_notification_location_off
-        WifiLocationPermissionState.FOREGROUND_ONLY -> R.string.auto_tunnel_notification_foreground_only
-        WifiLocationPermissionState.DENIED -> R.string.auto_tunnel_notification_transport_only
-    }
+    watchingNotificationTextRes(
+        resolveAutoTunnelReadiness(
+            settings = AppSettings(autoTunnelEnabled = true),
+            enabledNetworkCount = 1,
+            permissionState = readiness,
+        ),
+    )
 
 /** 将全局 [AppSettings] 投影为去重后的 [AutoTunnelConfig] 流。 */
 internal fun Flow<AppSettings>.distinctAutoTunnelConfig(): Flow<AutoTunnelConfig> =
@@ -314,6 +328,12 @@ class AutoTunnelService : Service() {
 
     @Volatile
     private var isDestroyed = false
+
+    @Volatile
+    private var latestSettings: AppSettings = AppSettings(autoTunnelEnabled = true)
+
+    @Volatile
+    private var latestEnabledNetworkCount: Int? = null
 
     internal fun currentNotificationGeneration(): Long = notificationGeneration.get()
 
@@ -388,8 +408,22 @@ class AutoTunnelService : Service() {
         return START_STICKY
     }
 
-    private fun buildWatchingNotificationText(readiness: WifiLocationPermissionState = WifiSsidHelper.permissionState(this)): String =
-        getString(watchingNotificationTextRes(readiness))
+    private fun buildWatchingNotificationText(readiness: WifiLocationPermissionState = WifiSsidHelper.permissionState(this)): String {
+        val currentSettings = latestSettings
+        val effectiveSettings =
+            if (currentSettings.autoTunnelEnabled) {
+                currentSettings
+            } else {
+                currentSettings.copy(autoTunnelEnabled = true)
+            }
+        val unifiedReadiness =
+            resolveAutoTunnelReadiness(
+                settings = effectiveSettings,
+                enabledNetworkCount = latestEnabledNetworkCount ?: 1,
+                permissionState = readiness,
+            )
+        return getString(watchingNotificationTextRes(unifiedReadiness))
+    }
 
     private fun enterForeground(
         text: String,
@@ -463,17 +497,30 @@ class AutoTunnelService : Service() {
         if (settingsJob == null) {
             settingsJob =
                 scope.launch {
-                    app.container.settingsRepository.settings
-                        .distinctAutoTunnelConfig()
-                        .collect { config ->
-                            if (!config.enabled) {
-                                activeCoordinator.updateConfig(config)
-                                stopSelf()
-                                return@collect
-                            }
+                    combine(
+                        app.container.settingsRepository.settings,
+                        app.container.networksRepository.networks
+                            .map { networks -> networks.count { it.enabled } }
+                            .distinctUntilChanged(),
+                    ) { settings, enabledCount ->
+                        Triple(
+                            settings,
+                            AutoTunnelConfig.fromAppSettings(settings),
+                            enabledCount,
+                        )
+                    }.distinctUntilChanged { old, new ->
+                        old.second == new.second && old.third == new.third
+                    }.collect { (settings, config, enabledCount) ->
+                        latestSettings = settings
+                        latestEnabledNetworkCount = enabledCount
+                        if (!config.enabled) {
                             activeCoordinator.updateConfig(config)
-                            activePipeline.requestRefresh()
+                            stopSelf()
+                            return@collect
                         }
+                        activeCoordinator.updateConfig(config)
+                        activePipeline.requestRefresh()
+                    }
                 }
         }
 

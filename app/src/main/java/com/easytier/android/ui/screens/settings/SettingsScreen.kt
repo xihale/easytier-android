@@ -103,6 +103,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.BuildConfig
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.core.vpn.AutoTunnelReadiness
 import com.easytier.android.core.vpn.AutoTunnelService
 import com.easytier.android.core.vpn.AutomationComponents
 import com.easytier.android.core.vpn.BootCompletedReceiver
@@ -110,6 +111,8 @@ import com.easytier.android.core.vpn.QuickSettingsTileService
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.core.vpn.WifiSsidHelper
 import com.easytier.android.core.vpn.formatMinutesOfDay
+import com.easytier.android.core.vpn.resolveAutoTunnelReadiness
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.data.store.SplitTunnelMode
@@ -150,6 +153,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -175,6 +180,11 @@ class SettingsViewModel internal constructor(
             .container.vpnController.serviceRunning
     },
     private val resetDnsServersAction: (suspend () -> Unit)? = null,
+    private val networksFlowProvider: () -> Flow<List<SavedNetwork>> = {
+        EasyTierApp
+            .get()
+            .container.networksRepository.networks
+    },
 ) : ViewModel() {
     constructor() : this(
         repoProvider = { EasyTierApp.get().container.settingsRepository },
@@ -205,6 +215,17 @@ class SettingsViewModel internal constructor(
     }
 
     val serviceRunning: StateFlow<Boolean> by lazy(serviceRunningProvider)
+
+    val enabledNetworkCount: StateFlow<Int?> by lazy {
+        networksFlowProvider()
+            .map<List<SavedNetwork>, Int?> { networks -> networks.count { it.enabled } }
+            .distinctUntilChanged()
+            .stateIn(
+                viewModelScope,
+                SharingStarted.Eagerly,
+                null,
+            )
+    }
 
     fun setTheme(mode: String) = launchIO { repo.setThemeMode(mode) }
 
@@ -801,6 +822,7 @@ internal fun SettingsScreen(
     readWifiReadinessState: (Context) -> WifiLocationPermissionState,
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val enabledNetworkCount by vm.enabledNetworkCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
     val clipboard = LocalClipboard.current
@@ -1072,30 +1094,44 @@ internal fun SettingsScreen(
                 R.string.settings_automation_summary_off
             },
         )
+    val autoTunnelReadiness =
+        resolveAutoTunnelReadiness(
+            settings = s,
+            enabledNetworkCount = enabledNetworkCount ?: 1,
+            permissionState = wifiReadinessState,
+        )
     val autoTunnelSubtitle =
-        when {
-            !s.autoTunnelEnabled -> {
+        when (autoTunnelReadiness) {
+            AutoTunnelReadiness.OFF -> {
                 stringResource(R.string.settings_auto_tunnel_summary_off)
             }
 
-            wifiReadinessState == WifiLocationPermissionState.LOCATION_SERVICES_OFF -> {
+            AutoTunnelReadiness.NO_ENABLED_NETWORK -> {
+                stringResource(R.string.settings_auto_tunnel_summary_on_no_network)
+            }
+
+            AutoTunnelReadiness.NO_TRIGGERS_ENABLED -> {
+                stringResource(R.string.settings_auto_tunnel_summary_on_no_triggers)
+            }
+
+            AutoTunnelReadiness.LOCATION_SERVICES_OFF -> {
                 stringResource(R.string.settings_auto_tunnel_summary_on_location_off)
             }
 
-            wifiReadinessState == WifiLocationPermissionState.FOREGROUND_ONLY -> {
+            AutoTunnelReadiness.FOREGROUND_ONLY -> {
                 stringResource(R.string.settings_auto_tunnel_summary_on_fg_only)
             }
 
-            wifiReadinessState == WifiLocationPermissionState.DENIED -> {
+            AutoTunnelReadiness.DENIED -> {
                 stringResource(R.string.settings_auto_tunnel_summary_on_transport_only)
             }
 
-            s.trustedWifiSsids.isNotEmpty() -> {
-                stringResource(R.string.settings_auto_tunnel_summary_on, s.trustedWifiSsids.size)
-            }
-
-            else -> {
-                stringResource(R.string.settings_auto_tunnel_summary_on_no_wifi)
+            AutoTunnelReadiness.WATCHING -> {
+                if (s.trustedWifiSsids.isNotEmpty()) {
+                    stringResource(R.string.settings_auto_tunnel_summary_on, s.trustedWifiSsids.size)
+                } else {
+                    stringResource(R.string.settings_auto_tunnel_summary_on_no_wifi)
+                }
             }
         }
     val permissionsSubtitle =

@@ -73,10 +73,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.R
+import com.easytier.android.core.vpn.AutoTunnelReadiness
 import com.easytier.android.core.vpn.AutoTunnelTileService
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.core.vpn.WifiSsidHelper
 import com.easytier.android.core.vpn.normalizeWifiSsid
+import com.easytier.android.core.vpn.resolveAutoTunnelReadiness
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
@@ -128,6 +130,7 @@ internal fun AutoTunnelSettingsScreen(
     shouldShowPermissionRationale: (Activity, String) -> Boolean = ActivityCompat::shouldShowRequestPermissionRationale,
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val enabledNetworkCount by vm.enabledNetworkCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val resources = LocalResources.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -291,6 +294,7 @@ internal fun AutoTunnelSettingsScreen(
 
     AutoTunnelSettingsContent(
         settings = settings,
+        enabledNetworkCount = enabledNetworkCount ?: 1,
         permissionState = permissionState,
         currentWifiSsid = currentWifiSsid,
         snackbarHostState = snackbar,
@@ -388,6 +392,7 @@ internal fun AutoTunnelSettingsContent(
     settings: AppSettings,
     permissionState: WifiLocationPermissionState,
     currentWifiSsid: String?,
+    enabledNetworkCount: Int = 1,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onToggleEnabled: (Boolean) -> Unit,
     onRequestLocationPermission: () -> Unit,
@@ -416,25 +421,39 @@ internal fun AutoTunnelSettingsContent(
             )
         }
 
+    val readiness =
+        resolveAutoTunnelReadiness(
+            settings = settings,
+            enabledNetworkCount = enabledNetworkCount,
+            permissionState = permissionState,
+        )
     val masterSubtitle =
-        when {
-            !settings.autoTunnelEnabled -> {
+        when (readiness) {
+            AutoTunnelReadiness.OFF -> {
                 stringResource(R.string.auto_tunnel_enable_subtitle_off)
             }
 
-            permissionState == WifiLocationPermissionState.GRANTED -> {
+            AutoTunnelReadiness.NO_ENABLED_NETWORK -> {
+                stringResource(R.string.auto_tunnel_enable_subtitle_no_network)
+            }
+
+            AutoTunnelReadiness.NO_TRIGGERS_ENABLED -> {
+                stringResource(R.string.auto_tunnel_enable_subtitle_no_triggers)
+            }
+
+            AutoTunnelReadiness.WATCHING -> {
                 stringResource(R.string.auto_tunnel_enable_subtitle_watching)
             }
 
-            permissionState == WifiLocationPermissionState.LOCATION_SERVICES_OFF -> {
+            AutoTunnelReadiness.LOCATION_SERVICES_OFF -> {
                 stringResource(R.string.auto_tunnel_enable_subtitle_location_off)
             }
 
-            permissionState == WifiLocationPermissionState.FOREGROUND_ONLY -> {
+            AutoTunnelReadiness.FOREGROUND_ONLY -> {
                 stringResource(R.string.auto_tunnel_enable_subtitle_foreground_only)
             }
 
-            else -> {
+            AutoTunnelReadiness.DENIED -> {
                 stringResource(R.string.auto_tunnel_enable_subtitle_transport_only)
             }
         }
