@@ -1719,4 +1719,114 @@ class EasyTierEnginePollingTest {
                 engine.shutdown()
             }
         }
+
+    @Test
+    fun `trimmed android snapshot omitting all six unused fields preserves peerRoutePairs and lastRawPollJson deduplication`() {
+        var nowMs = 1_000L
+        var decodeCalls = 0
+        val trimmedPayload =
+            """
+            {
+              "map": {
+                "mesh": {
+                  "dev_name": "tun0",
+                  "my_node_info": {
+                    "virtual_ipv4": {"address": {"addr": 177246210}, "network_length": 24},
+                    "hostname": "pixel",
+                    "version": "2.6.4",
+                    "stun_info": {"udp_nat_type": "FullCone", "public_ip": ["203.0.113.10"]},
+                    "listeners": [{"url": "tcp://0.0.0.0:11010"}],
+                    "peer_id": 100
+                  },
+                  "routes": [
+                    {
+                      "peer_id": 20,
+                      "ipv4_addr": {"address": {"addr": 177246215}, "network_length": 24},
+                      "next_hop_peer_id": 20,
+                      "cost": 1,
+                      "path_latency": 18,
+                      "proxy_cidrs": ["192.168.1.0/24"],
+                      "hostname": "peer-b",
+                      "version": "2.6.4"
+                    },
+                    {
+                      "peer_id": 10,
+                      "ipv4_addr": {"address": {"addr": 177246211}, "network_length": 24},
+                      "next_hop_peer_id": 10,
+                      "cost": 1,
+                      "path_latency": 9,
+                      "hostname": "relay-a",
+                      "version": "2.6.4",
+                      "feature_flag": {"is_public_server": true}
+                    }
+                  ],
+                  "peers": [
+                    {
+                      "peer_id": 20,
+                      "conns": [
+                        {
+                          "conn_id": "conn-20",
+                          "tunnel": {"tunnel_type": "udp"},
+                          "stats": {"rx_bytes": "4096", "tx_bytes": "2048", "latency_us": "18000"},
+                          "loss_rate": 0.0,
+                          "is_closed": false
+                        }
+                      ]
+                    }
+                  ],
+                  "running": true
+                }
+              }
+            }
+            """.trimIndent()
+
+        val bridge =
+            object : NativeEngineBridge {
+                override fun runNetworkInstance(config: String): Int = 0
+
+                override fun retainNetworkInstance(instanceNames: Array<String>?): Int = 0
+
+                override fun collectNetworkInfos(maxLength: Int): String = trimmedPayload
+
+                override fun getLastError(): String? = null
+            }
+        val engine =
+            EasyTierEngine(
+                nativeBridge = bridge,
+                ioDispatcher = Dispatchers.Unconfined,
+                clockMs = { nowMs },
+                decodeRuntimeInfos = { raw ->
+                    decodeCalls++
+                    RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfoMap>(raw)
+                },
+            )
+        try {
+            engine.setForeground(false)
+            engine.setLiveTelemetryActive(false)
+            engine.registerRunningInstance("mesh", NetworkInstanceRunningInfo(running = true))
+
+            // First poll decodes trimmed payload and reconstructs peerRoutePairs() in Kotlin.
+            engine.pollOnce()
+            assertEquals(1, decodeCalls)
+            val runningInfo = (engine.topologyStates.value["mesh"] as InstanceState.Running).info
+            val pairs = runningInfo.peerRoutePairs()
+            assertEquals(listOf(10L, 20L), pairs.map { it.route.peerId })
+            assertEquals("conn-20", pairs[1].defaultConn?.connId)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            // Repeated identical trimmed payloads hit lastRawPollJson deduplication without re-decoding
+            // and advance background idle backoff to 60s deep idle.
+            nowMs = 31_000L
+            engine.pollOnce()
+            assertEquals(1, decodeCalls)
+            assertEquals(EasyTierEngine.BG_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+
+            nowMs = 61_000L
+            engine.pollOnce()
+            assertEquals(1, decodeCalls)
+            assertEquals(EasyTierEngine.BG_DEEP_IDLE_POLL_INTERVAL_MS, engine.currentPollIntervalMs())
+        } finally {
+            engine.shutdown()
+        }
+    }
 }

@@ -119,43 +119,453 @@ index 99368b2..22bf803 100644
 +        assert!(parsed["map"].get("skip-empty").is_none());
 +    }
 +}
-diff --git a/easytier-contrib/easytier-ffi/src/instance_api.rs b/easytier-contrib/easytier-ffi/src/instance_api.rs
-index 0316ca2..4e18165 100644
---- a/easytier-contrib/easytier-ffi/src/instance_api.rs
-+++ b/easytier-contrib/easytier-ffi/src/instance_api.rs
-@@ -202,7 +202,7 @@ pub(crate) unsafe fn collect_network_infos(
-         std::slice::from_raw_parts_mut(infos, max_length)
-     };
+diff --git a/easytier-core/src/management/full/instance_info.rs b/easytier-core/src/management/full/instance_info.rs
+index 0c471f22..4d262b4e 100644
+--- a/easytier-core/src/management/full/instance_info.rs
++++ b/easytier-core/src/management/full/instance_info.rs
+@@ -1,13 +1,92 @@
+-use easytier_proto::api::{
+-    instance::{PeerInfo, list_peer_route_pair},
+-    manage::{MyNodeInfo, NetworkInstanceRunningInfo},
++use easytier_proto::{
++    api::{
++        instance::{PeerInfo, Route},
++        manage::{MyNodeInfo, NetworkInstanceRunningInfo},
++    },
++    peer_rpc::RouteForeignNetworkSummary,
+ };
++#[cfg(any(not(target_os = "android"), test))]
++use easytier_proto::api::instance::list_peer_route_pair;
  
--    let collected_infos = match ffi_context().manager.collect_network_infos_sync() {
-+    let mut collected_infos = match ffi_context().manager.collect_network_infos_sync() {
-         Ok(infos) => infos,
-         Err(e) => {
-             set_error_msg(&format!("failed to collect network infos: {}", e));
-@@ -211,7 +211,7 @@ pub(crate) unsafe fn collect_network_infos(
-     };
+ use crate::{
+     config::toml::ConfigLoader as _,
+     instance::{CoreInstance, CoreInstanceHost, CoreInstanceState},
++    peers::peer_manager::{NodeSnapshot, PeerSnapshot},
+ };
  
-     let mut index = 0;
--    for (instance_id, value) in collected_infos.iter() {
-+    for (instance_id, value) in collected_infos.iter_mut() {
-         if index >= max_length {
-             break;
-         }
-@@ -222,8 +222,16 @@ pub(crate) unsafe fn collect_network_infos(
-         else {
-             continue;
-         };
-+        // Android RuntimeModels.kt ignores these fields and computes peerRoutePairs()
-+        // from routes and peers; clear them before JSON serialization to cut poll CPU/heap.
-+        #[cfg(target_os = "android")]
-+        {
-+            value.events.clear();
-+            value.peer_route_pairs.clear();
-+            value.foreign_network_summary = None;
++#[allow(deprecated)]
++fn assemble_running_info<const TRIM_FOR_ANDROID: bool>(
++    dev_name: String,
++    node: NodeSnapshot,
++    peer_snapshots: Vec<PeerSnapshot>,
++    routes: Vec<Route>,
++    events: Vec<String>,
++    foreign_network_summary: Option<RouteForeignNetworkSummary>,
++    running: bool,
++    error_msg: Option<String>,
++) -> NetworkInstanceRunningInfo {
++    let peers = peer_snapshots
++        .into_iter()
++        .map(|snapshot| PeerInfo {
++            peer_id: snapshot.peer_id,
++            default_conn_id: if TRIM_FOR_ANDROID {
++                None
++            } else {
++                snapshot.default_conn_id.map(Into::into)
++            },
++            directly_connected_conns: if TRIM_FOR_ANDROID {
++                Vec::new()
++            } else {
++                snapshot
++                    .directly_connected_conns
++                    .into_iter()
++                    .map(Into::into)
++                    .collect()
++            },
++            conns: snapshot.conns.into_iter().map(Into::into).collect(),
++        })
++        .collect::<Vec<_>>();
++
++    #[cfg(any(not(target_os = "android"), test))]
++    let peer_route_pairs = if TRIM_FOR_ANDROID {
++        Vec::new()
++    } else {
++        list_peer_route_pair(peers.clone(), routes.clone())
++    };
++    #[cfg(all(target_os = "android", not(test)))]
++    let peer_route_pairs = Vec::new();
++
++    NetworkInstanceRunningInfo {
++        dev_name,
++        my_node_info: Some(MyNodeInfo {
++            virtual_ipv4: node.ipv4_addr.map(Into::into),
++            hostname: node.hostname,
++            version: node.version,
++            ips: if TRIM_FOR_ANDROID {
++                None
++            } else {
++                Some(node.ip_list)
++            },
++            stun_info: Some(node.stun_info),
++            listeners: node.listeners.into_iter().map(Into::into).collect(),
++            // Client private keys are returned only by the explicit portal RPC.
++            vpn_portal_cfg: None,
++            peer_id: node.peer_id,
++        }),
++        events: if TRIM_FOR_ANDROID { Vec::new() } else { events },
++        routes,
++        peers,
++        peer_route_pairs,
++        running,
++        error_msg,
++        foreign_network_summary: if TRIM_FOR_ANDROID {
++            None
++        } else {
++            foreign_network_summary
++        },
++    }
++}
++
+ /// Builds the process-level running snapshot directly from one core Instance.
+ #[allow(deprecated)]
+ pub async fn network_instance_running_info<H>(
+@@ -28,21 +107,7 @@ where
+         });
+     }
+ 
+-    let peers = instance
+-        .peer_snapshots()
+-        .await
+-        .into_iter()
+-        .map(|snapshot| PeerInfo {
+-            peer_id: snapshot.peer_id,
+-            default_conn_id: snapshot.default_conn_id.map(Into::into),
+-            directly_connected_conns: snapshot
+-                .directly_connected_conns
+-                .into_iter()
+-                .map(Into::into)
+-                .collect(),
+-            conns: snapshot.conns.into_iter().map(Into::into).collect(),
+-        })
+-        .collect::<Vec<_>>();
++    let peer_snapshots = instance.peer_snapshots().await;
+     let node = instance.node_snapshot().await;
+     let routes = instance
+         .route_snapshots()
+@@ -50,31 +115,218 @@ where
+         .into_iter()
+         .map(Into::into)
+         .collect::<Vec<_>>();
+-    let peer_route_pairs = list_peer_route_pair(peers.clone(), routes.clone());
+     let dev_name = instance
+         .toml_config()
+         .map(|config| config.get_flags().dev_name)
+         .unwrap_or_default();
+ 
+-    Ok(NetworkInstanceRunningInfo {
++    #[cfg(target_os = "android")]
++    let (events, foreign_network_summary) = (Vec::new(), None);
++    #[cfg(not(target_os = "android"))]
++    let (events, foreign_network_summary) = (
++        instance.management_events(),
++        Some(instance.foreign_network_route_summary().await),
++    );
++
++    #[cfg(target_os = "android")]
++    const TRIM_FOR_ANDROID: bool = true;
++    #[cfg(not(target_os = "android"))]
++    const TRIM_FOR_ANDROID: bool = false;
++
++    Ok(assemble_running_info::<TRIM_FOR_ANDROID>(
+         dev_name,
+-        my_node_info: Some(MyNodeInfo {
+-            virtual_ipv4: node.ipv4_addr.map(Into::into),
+-            hostname: node.hostname,
+-            version: node.version,
+-            ips: Some(node.ip_list),
+-            stun_info: Some(node.stun_info),
+-            listeners: node.listeners.into_iter().map(Into::into).collect(),
+-            // Client private keys are returned only by the explicit portal RPC.
+-            vpn_portal_cfg: None,
+-            peer_id: node.peer_id,
+-        }),
+-        events: instance.management_events(),
++        node,
++        peer_snapshots,
+         routes,
+-        peers,
+-        peer_route_pairs,
++        events,
++        foreign_network_summary,
+         running,
+-        error_msg: instance.latest_error(),
+-        foreign_network_summary: Some(instance.foreign_network_route_summary().await),
+-    })
++        instance.latest_error(),
++    ))
++}
++
++#[cfg(test)]
++mod tests {
++    use std::collections::BTreeMap;
++
++    use easytier_proto::{
++        api::instance::Route,
++        common::{Ipv4Addr, Ipv4Inet, NatType, PeerFeatureFlag, StunInfo, TunnelInfo},
++        core_peer::peer::{PeerConnInfo, PeerConnStats},
++        peer_rpc::{GetIpListResponse, RouteForeignNetworkSummary, route_foreign_network_summary},
++    };
++    use url::Url;
++    use uuid::Uuid;
++
++    use super::assemble_running_info;
++    use crate::peers::peer_manager::{NodeSnapshot, PeerSnapshot};
++
++    fn sample_inputs() -> (
++        NodeSnapshot,
++        Vec<PeerSnapshot>,
++        Vec<Route>,
++        Vec<String>,
++        Option<RouteForeignNetworkSummary>,
++    ) {
++        let default_conn_id = Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888);
++        let direct_conn_id = Uuid::from_u128(0x9999_aaaa_bbbb_cccc_dddd_eeee_ffff_0001);
++        let node = NodeSnapshot {
++            peer_id: 100,
++            ipv4_addr: Some("10.144.144.2/24".parse().unwrap()),
++            proxy_networks: Vec::new(),
++            hostname: "pixel".to_string(),
++            stun_info: StunInfo {
++                udp_nat_type: NatType::FullCone as i32,
++                tcp_nat_type: NatType::Unknown as i32,
++                last_update_time: 1234,
++                public_ip: vec!["203.0.113.10".to_string()],
++                min_port: 10000,
++                max_port: 20000,
++            },
++            instance_id: Uuid::from_u128(1),
++            listeners: vec![Url::parse("tcp://0.0.0.0:11010").unwrap()],
++            version: "2.3.1".to_string(),
++            feature_flags: PeerFeatureFlag::default(),
++            ip_list: GetIpListResponse {
++                public_ipv4: Some(Ipv4Addr { addr: 0xCB00710A }),
++                interface_ipv4s: vec![Ipv4Addr { addr: 0xC0A80102 }],
++                ..Default::default()
++            },
++            public_ipv6_addr: None,
++            ipv6_public_addr_prefix: None,
++        };
++
++        let peers = vec![PeerSnapshot {
++            peer_id: 20,
++            default_conn_id: Some(default_conn_id),
++            directly_connected_conns: vec![default_conn_id, direct_conn_id],
++            conns: vec![PeerConnInfo {
++                conn_id: "conn-20".to_string(),
++                my_peer_id: 100,
++                peer_id: 20,
++                features: vec!["kcp".to_string()],
++                tunnel: Some(TunnelInfo {
++                    tunnel_type: "udp".to_string(),
++                    ..Default::default()
++                }),
++                stats: Some(PeerConnStats {
++                    rx_bytes: 4096,
++                    tx_bytes: 2048,
++                    rx_packets: 10,
++                    tx_packets: 8,
++                    latency_us: 18_000,
++                }),
++                loss_rate: 0.0,
++                is_client: true,
++                network_name: "mesh".to_string(),
++                is_closed: false,
++                ..Default::default()
++            }],
++        }];
++
++        let routes = vec![Route {
++            peer_id: 20,
++            ipv4_addr: Some(Ipv4Inet {
++                address: Some(Ipv4Addr { addr: 0x0A909007 }),
++                network_length: 24,
++            }),
++            next_hop_peer_id: 20,
++            cost: 1,
++            path_latency: 18,
++            proxy_cidrs: vec!["192.168.1.0/24".to_string()],
++            hostname: "peer-b".to_string(),
++            version: "2.3.1".to_string(),
++            ..Default::default()
++        }];
++
++        let events = vec![r#"{"time":"2026-12-28T00:00:00Z","event":"PeerAdded"}"#.to_string()];
++        let mut info_map = BTreeMap::new();
++        info_map.insert(
++            20,
++            route_foreign_network_summary::Info {
++                peer_id: 20,
++                network_count: 1,
++                peer_count: 3,
++            },
++        );
++        let foreign_summary = Some(RouteForeignNetworkSummary { info_map });
++
++        (node, peers, routes, events, foreign_summary)
++    }
++
++    #[test]
++    fn android_trimmed_snapshot_omits_six_unused_fields_and_preserves_consumed_fields() {
++        let (node, peers, routes, events, foreign_summary) = sample_inputs();
++        let snapshot = assemble_running_info::<true>(
++            "tun0".to_string(),
++            node,
++            peers,
++            routes,
++            events,
++            foreign_summary,
++            true,
++            Some("transient warning".to_string()),
++        );
++
++        assert!(snapshot.peer_route_pairs.is_empty());
++        assert!(snapshot.events.is_empty());
++        assert!(snapshot.foreign_network_summary.is_none());
++
++        let my_node_info = snapshot.my_node_info.as_ref().expect("my_node_info present");
++        assert!(my_node_info.ips.is_none());
++        assert_eq!(my_node_info.hostname, "pixel");
++        assert_eq!(my_node_info.version, "2.3.1");
++        assert_eq!(my_node_info.peer_id, 100);
++        assert!(my_node_info.virtual_ipv4.is_some());
++        assert!(my_node_info.stun_info.is_some());
++        assert_eq!(my_node_info.listeners.len(), 1);
++
++        assert_eq!(snapshot.dev_name, "tun0");
++        assert!(snapshot.running);
++        assert_eq!(snapshot.error_msg.as_deref(), Some("transient warning"));
++        assert_eq!(snapshot.routes.len(), 1);
++        assert_eq!(snapshot.peers.len(), 1);
++        assert!(snapshot.peers[0].default_conn_id.is_none());
++        assert!(snapshot.peers[0].directly_connected_conns.is_empty());
++        assert_eq!(snapshot.peers[0].peer_id, 20);
++        assert_eq!(snapshot.peers[0].conns.len(), 1);
++        assert_eq!(snapshot.peers[0].conns[0].conn_id, "conn-20");
++
++        let json: serde_json::Value =
++            serde_json::from_str(&serde_json::to_string(&snapshot).unwrap()).unwrap();
++        assert!(json.get("peer_route_pairs").is_none());
++        assert!(json.get("events").is_none());
++        assert!(json.get("foreign_network_summary").is_none());
++        assert!(json["my_node_info"].get("ips").is_none());
++        assert!(json["peers"][0].get("default_conn_id").is_none());
++        assert!(json["peers"][0].get("directly_connected_conns").is_none());
++        assert_eq!(json["dev_name"], "tun0");
++        assert_eq!(json["running"], true);
++        assert_eq!(json["error_msg"], "transient warning");
++        assert_eq!(json["my_node_info"]["hostname"], "pixel");
++        assert_eq!(json["routes"][0]["peer_id"], 20);
++        assert_eq!(json["peers"][0]["conns"][0]["conn_id"], "conn-20");
++    }
++
++    #[test]
++    fn non_android_snapshot_retains_full_fields() {
++        let (node, peers, routes, events, foreign_summary) = sample_inputs();
++        let snapshot = assemble_running_info::<false>(
++            "tun0".to_string(),
++            node,
++            peers,
++            routes,
++            events,
++            foreign_summary,
++            true,
++            None,
++        );
++
++        assert_eq!(snapshot.peer_route_pairs.len(), 1);
++        assert_eq!(snapshot.events.len(), 1);
++        assert!(snapshot.foreign_network_summary.is_some());
++        assert!(snapshot.my_node_info.as_ref().unwrap().ips.is_some());
++        assert!(snapshot.peers[0].default_conn_id.is_some());
++        assert_eq!(snapshot.peers[0].directly_connected_conns.len(), 2);
++    }
+ }
+diff --git a/easytier/src/instance/runtime_host/event_journal.rs b/easytier/src/instance/runtime_host/event_journal.rs
+index 3d2814ad..ed9b47c9 100644
+--- a/easytier/src/instance/runtime_host/event_journal.rs
++++ b/easytier/src/instance/runtime_host/event_journal.rs
+@@ -1,27 +1,29 @@
+-#[cfg(feature = "management")]
++#[cfg(all(feature = "management", not(target_os = "android")))]
+ use std::{
+     collections::VecDeque,
+     sync::{Arc, RwLock},
+ };
+ 
+-#[cfg(feature = "management")]
++#[cfg(all(feature = "management", not(target_os = "android")))]
+ use tokio::sync::Mutex;
+ use tokio_util::sync::CancellationToken;
+-#[cfg(feature = "management")]
++#[cfg(all(feature = "management", not(target_os = "android")))]
+ use tokio_util::task::AbortOnDropHandle;
+ 
+ use crate::common::global_ctx::ArcGlobalCtx;
++#[cfg(all(feature = "management", not(target_os = "android")))]
++use crate::common::global_ctx::EventBusSubscriber;
+ #[cfg(feature = "management")]
+-use crate::common::global_ctx::{EventBusSubscriber, GlobalCtxEvent};
++use crate::common::global_ctx::GlobalCtxEvent;
+ 
+-#[cfg(feature = "management")]
++#[cfg(all(feature = "management", not(target_os = "android")))]
+ #[derive(serde::Serialize)]
+ struct ManagementEvent {
+     time: chrono::DateTime<chrono::Local>,
+     event: GlobalCtxEvent,
+ }
+ 
+-#[cfg(feature = "management")]
++#[cfg(all(feature = "management", not(target_os = "android")))]
+ pub(super) struct EventJournal {
+     global_ctx: ArcGlobalCtx,
+     events: Arc<RwLock<VecDeque<String>>>,
+@@ -29,10 +31,15 @@ pub(super) struct EventJournal {
+     task: Mutex<Option<AbortOnDropHandle<()>>>,
+ }
+ 
++#[cfg(all(feature = "management", target_os = "android"))]
++pub(super) struct EventJournal {
++    global_ctx: ArcGlobalCtx,
++}
++
+ #[cfg(not(feature = "management"))]
+ pub(super) struct EventJournal;
+ 
+-#[cfg(feature = "management")]
++#[cfg(all(feature = "management", not(target_os = "android")))]
+ impl EventJournal {
+     pub(super) fn new(global_ctx: &ArcGlobalCtx) -> Self {
+         Self {
+@@ -94,6 +101,31 @@ impl EventJournal {
+     }
+ }
+ 
++#[cfg(all(feature = "management", target_os = "android"))]
++impl EventJournal {
++    pub(super) fn new(global_ctx: &ArcGlobalCtx) -> Self {
++        Self {
++            global_ctx: global_ctx.clone(),
 +        }
-         // convert value to json string
--        let value = match serde_json::to_string(&value) {
-+        let value = match serde_json::to_string(&*value) {
-             Ok(value) => value,
-             Err(e) => {
-                 set_error_msg(&format!("failed to serialize instance info: {}", e));
++    }
++
++    pub(super) async fn start(&self, _cancel: CancellationToken) {}
++
++    pub(super) async fn stop(&self) {}
++
++    pub(super) fn events(&self) -> Vec<String> {
++        Vec::new()
++    }
++
++    pub(super) fn publish_config_patch(
++        &self,
++        patch: crate::proto::api::config::InstanceConfigPatch,
++    ) {
++        self.global_ctx
++            .issue_event(GlobalCtxEvent::ConfigPatched(patch));
++    }
++}
++
+ #[cfg(not(feature = "management"))]
+ impl EventJournal {
+     pub(super) fn new(_global_ctx: &ArcGlobalCtx) -> Self {

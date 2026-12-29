@@ -307,6 +307,144 @@ class RuntimeDisplayTest {
 
         assertEquals(first, second)
     }
+
+    @Test
+    fun `trimmed android snapshot omitting all six discarded fields decodes identically and preserves peerRoutePairs`() {
+        val trimmedJson =
+            """
+            {
+              "dev_name": "tun0",
+              "running": true,
+              "my_node_info": {
+                "virtual_ipv4": {"address": {"addr": 177246210}, "network_length": 24},
+                "hostname": "pixel",
+                "version": "2.6.4",
+                "stun_info": {
+                  "udp_nat_type": "FullCone",
+                  "public_ip": ["203.0.113.10"]
+                },
+                "listeners": [{"url": "tcp://0.0.0.0:11010"}],
+                "peer_id": 100
+              },
+              "routes": [
+                {
+                  "peer_id": 20,
+                  "ipv4_addr": {"address": {"addr": 177246215}, "network_length": 24},
+                  "next_hop_peer_id": 20,
+                  "cost": 1,
+                  "path_latency": 18,
+                  "proxy_cidrs": ["192.168.1.0/24"],
+                  "hostname": "peer-b",
+                  "version": "2.6.4"
+                },
+                {
+                  "peer_id": 10,
+                  "ipv4_addr": {"address": {"addr": 177246211}, "network_length": 24},
+                  "next_hop_peer_id": 10,
+                  "cost": 1,
+                  "path_latency": 9,
+                  "hostname": "relay-a",
+                  "version": "2.6.4",
+                  "feature_flag": {"is_public_server": true}
+                }
+              ],
+              "peers": [
+                {
+                  "peer_id": 20,
+                  "conns": [
+                    {
+                      "conn_id": "conn-20",
+                      "tunnel": {"tunnel_type": "udp"},
+                      "stats": {"rx_bytes": "4096", "tx_bytes": "2048", "latency_us": "18000"},
+                      "loss_rate": 0.0,
+                      "is_closed": false
+                    }
+                  ]
+                }
+              ]
+            }
+            """.trimIndent()
+
+        val fullJsonWithSixDiscardedFields =
+            """
+            {
+              "dev_name": "tun0",
+              "running": true,
+              "my_node_info": {
+                "virtual_ipv4": {"address": {"addr": 177246210}, "network_length": 24},
+                "hostname": "pixel",
+                "version": "2.6.4",
+                "ips": {
+                  "public_ipv4": {"addr": 3405803786},
+                  "interface_ipv4s": [{"addr": 3232235778}]
+                },
+                "stun_info": {
+                  "udp_nat_type": "FullCone",
+                  "public_ip": ["203.0.113.10"]
+                },
+                "listeners": [{"url": "tcp://0.0.0.0:11010"}],
+                "peer_id": 100
+              },
+              "events": ["{\"time\":\"2026-12-28T00:00:00Z\",\"event\":\"PeerAdded\"}"],
+              "routes": [
+                {
+                  "peer_id": 20,
+                  "ipv4_addr": {"address": {"addr": 177246215}, "network_length": 24},
+                  "next_hop_peer_id": 20,
+                  "cost": 1,
+                  "path_latency": 18,
+                  "proxy_cidrs": ["192.168.1.0/24"],
+                  "hostname": "peer-b",
+                  "version": "2.6.4"
+                },
+                {
+                  "peer_id": 10,
+                  "ipv4_addr": {"address": {"addr": 177246211}, "network_length": 24},
+                  "next_hop_peer_id": 10,
+                  "cost": 1,
+                  "path_latency": 9,
+                  "hostname": "relay-a",
+                  "version": "2.6.4",
+                  "feature_flag": {"is_public_server": true}
+                }
+              ],
+              "peers": [
+                {
+                  "peer_id": 20,
+                  "default_conn_id": {"part1": 1, "part2": 2, "part3": 3, "part4": 4},
+                  "directly_connected_conns": [{"part1": 1, "part2": 2, "part3": 3, "part4": 4}],
+                  "conns": [
+                    {
+                      "conn_id": "conn-20",
+                      "tunnel": {"tunnel_type": "udp"},
+                      "stats": {"rx_bytes": "4096", "tx_bytes": "2048", "latency_us": "18000"},
+                      "loss_rate": 0.0,
+                      "is_closed": false
+                    }
+                  ]
+                }
+              ],
+              "peer_route_pairs": [
+                {"route": {"peer_id": 20}, "peer": {"peer_id": 20, "conns": []}}
+              ],
+              "foreign_network_summary": {
+                "info_map": {"20": {"peer_id": 20, "network_count": 1, "peer_count": 3}}
+              }
+            }
+            """.trimIndent()
+
+        val trimmed = RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfo>(trimmedJson)
+        val full = RuntimeJson.json.decodeFromString<NetworkInstanceRunningInfo>(fullJsonWithSixDiscardedFields)
+
+        assertEquals(full, trimmed)
+        val pairs = trimmed.peerRoutePairs()
+        assertEquals(full.peerRoutePairs(), pairs)
+        assertEquals(listOf(10L, 20L), pairs.map { it.route.peerId })
+        assertTrue(pairs[0].route.isPublicServer)
+        assertEquals(null, pairs[0].peer)
+        assertEquals("conn-20", pairs[1].defaultConn?.connId)
+        assertEquals(4096L, pairs[1].defaultConn?.stats?.rxBytesLong)
+    }
 }
 
 class PeerLatencyBadgeTest {
