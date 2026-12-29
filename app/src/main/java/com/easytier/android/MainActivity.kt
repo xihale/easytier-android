@@ -1,6 +1,7 @@
 package com.easytier.android
 
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.graphics.Color
 import android.net.Uri
@@ -167,9 +168,15 @@ class MainActivity : FragmentActivity() {
     }
 
     private fun handleTilePreferencesIntent(incomingIntent: Intent?) {
-        val targetRoute = resolveTilePreferencesRoute(incomingIntent) ?: return
-        exportDraftHolder.enqueueTilePreferencesRoute(targetRoute)
-        clearConsumedTilePreferencesIntent(incomingIntent)
+        val tileRoute = resolveTilePreferencesRoute(incomingIntent)
+        if (tileRoute != null) {
+            exportDraftHolder.enqueueTilePreferencesRoute(tileRoute)
+            clearConsumedTilePreferencesIntent(incomingIntent)
+            return
+        }
+        val internalRoute = resolveInternalRoute(incomingIntent) ?: return
+        exportDraftHolder.enqueueTilePreferencesRoute(internalRoute)
+        clearConsumedInternalRouteIntent(incomingIntent)
     }
 
     private fun handleExternalImportIntent(incomingIntent: Intent?) {
@@ -204,12 +211,21 @@ class MainActivity : FragmentActivity() {
                 }
             }
     }
+
+    companion object {
+        fun createDiagnosticLogsIntent(context: Context): Intent =
+            Intent(context, MainActivity::class.java)
+                .setAction(ACTION_OPEN_DIAGNOSTIC_LOGS)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+    }
 }
 
 internal const val TOP_LEVEL_SHELL_ROUTE = "main_tabs"
 private val TOP_LEVEL_ROUTES = setOf("networks", "status", "settings")
 private val LIVE_TELEMETRY_ROUTES = setOf("networks", "status")
 internal const val AUTO_TUNNEL_SETTINGS_ROUTE = "settings/auto_tunnel"
+internal const val DIAGNOSTIC_LOGS_ROUTE = "settings/logs"
+internal const val ACTION_OPEN_DIAGNOSTIC_LOGS = "com.easytier.android.internal.OPEN_DIAGNOSTIC_LOGS"
 
 internal fun resolveTilePreferencesRoute(intent: Intent?): String? {
     if (intent == null) return null
@@ -231,6 +247,22 @@ internal fun clearConsumedTilePreferencesIntent(intent: Intent?) {
     if (intent == null) return
     intent.removeExtra(Intent.EXTRA_COMPONENT_NAME)
     if (intent.action == TileService.ACTION_QS_TILE_PREFERENCES) {
+        intent.action = null
+    }
+}
+
+internal fun resolveInternalRoute(intent: Intent?): String? {
+    if (intent == null) return null
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+    return when (intent.action) {
+        ACTION_OPEN_DIAGNOSTIC_LOGS -> DIAGNOSTIC_LOGS_ROUTE
+        else -> null
+    }
+}
+
+internal fun clearConsumedInternalRouteIntent(intent: Intent?) {
+    if (intent == null) return
+    if (intent.action == ACTION_OPEN_DIAGNOSTIC_LOGS) {
         intent.action = null
     }
 }
@@ -570,7 +602,7 @@ internal fun EasyTierAppNavHost(
                 SleepSettingsScreen(onBack = { rootNavController.popBackStack() })
             }
         }
-        composable("settings/logs") {
+        composable(DIAGNOSTIC_LOGS_ROUTE) {
             SubpageContainer {
                 DiagnosticLogsScreen(
                     container = container,

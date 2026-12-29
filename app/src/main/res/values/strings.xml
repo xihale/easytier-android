@@ -871,6 +871,7 @@
     <string name="vpn_alert_channel_name">连接异常</string>
     <string name="vpn_alert_channel_desc">VPN 建立失败等需要处理的异常</string>
     <string name="vpn_alert_title">EasyTier VPN 建立失败</string>
+    <string name="vpn_alert_action_logs">诊断日志</string>
     <string name="vpn_alert_reason_permission_or_conflict">VPN 权限可能已被收回，或当前正被其他 VPN 占用，点按重新授权并重试</string>
     <string name="vpn_alert_reason_engine_attach_failed">无法将系统 VPN 接口连接到 EasyTier 引擎，点按重试，或在诊断日志中查看详情</string>
     <string name="vpn_alert_reason_unknown">发生意外错误，无法建立 VPN 连接，点按重试，或在诊断日志中查看详情</string>

@@ -147,4 +147,64 @@ class TilePreferencesIntentTest {
             recreatedController.destroy()
         }
     }
+
+    @Test
+    fun `resolveInternalRoute routes diagnostic logs action and ignores history flag or other actions`() {
+        assertEquals(
+            DIAGNOSTIC_LOGS_ROUTE,
+            resolveInternalRoute(MainActivity.createDiagnosticLogsIntent(context)),
+        )
+        assertNull(resolveInternalRoute(Intent(Intent.ACTION_MAIN)))
+        assertNull(resolveInternalRoute(null))
+
+        val historyIntent =
+            MainActivity.createDiagnosticLogsIntent(context).apply {
+                addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            }
+        assertNull(resolveInternalRoute(historyIntent))
+    }
+
+    @Test
+    fun `MainActivity enqueues diagnostic logs route on create and onNewIntent and ignores recreated state`() {
+        val coldIntent = MainActivity.createDiagnosticLogsIntent(context)
+        val controller = Robolectric.buildActivity(MainActivity::class.java, coldIntent)
+        controller.create()
+        try {
+            val holder = ViewModelProvider(controller.get())[ExportDraftHolderViewModel::class.java]
+            val firstPending = holder.pendingTilePreferencesRoute.value
+            assertNotNull("Expected pending diagnostic logs route on cold start", firstPending)
+            assertEquals(DIAGNOSTIC_LOGS_ROUTE, firstPending!!.route)
+            assertNull(coldIntent.action)
+
+            assertEquals(DIAGNOSTIC_LOGS_ROUTE, holder.consumeTilePreferencesRoute(firstPending.requestId))
+            assertNull(holder.pendingTilePreferencesRoute.value)
+
+            val historyIntent =
+                MainActivity.createDiagnosticLogsIntent(context).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+                }
+            controller.newIntent(historyIntent)
+            assertNull(holder.pendingTilePreferencesRoute.value)
+
+            val warmIntent = MainActivity.createDiagnosticLogsIntent(context)
+            controller.newIntent(warmIntent)
+            val secondPending = holder.pendingTilePreferencesRoute.value
+            assertNotNull("Expected pending diagnostic logs route on warm start onNewIntent", secondPending)
+            assertEquals(DIAGNOSTIC_LOGS_ROUTE, secondPending!!.route)
+            assertTrue(secondPending.requestId > firstPending.requestId)
+            assertNull(warmIntent.action)
+        } finally {
+            controller.destroy()
+        }
+
+        val recreatedIntent = MainActivity.createDiagnosticLogsIntent(context)
+        val recreatedController = Robolectric.buildActivity(MainActivity::class.java, recreatedIntent)
+        recreatedController.create(Bundle().apply { putBoolean("recreated", true) })
+        try {
+            val holder = ViewModelProvider(recreatedController.get())[ExportDraftHolderViewModel::class.java]
+            assertNull(holder.pendingTilePreferencesRoute.value)
+        } finally {
+            recreatedController.destroy()
+        }
+    }
 }

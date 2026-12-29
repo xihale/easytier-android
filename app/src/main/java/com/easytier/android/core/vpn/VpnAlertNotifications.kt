@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.NotificationCompat
+import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.util.BackgroundPermission
 
@@ -24,6 +25,7 @@ internal object VpnAlertNotifications {
     const val PERMISSION_NOTIFICATION_ID = 3
     private const val FAILURE_PENDING_INTENT_REQUEST_CODE = 2
     private const val PERMISSION_PENDING_INTENT_REQUEST_CODE = 3
+    private const val FAILURE_LOGS_ACTION_REQUEST_CODE = 4
     internal const val PERMISSION_ALERT_DEDUP_WINDOW_MS = 30_000L
 
     private val dedupLock = Any()
@@ -67,6 +69,8 @@ internal object VpnAlertNotifications {
             requestCode = PERMISSION_PENDING_INTENT_REQUEST_CODE,
             title = title,
             message = message,
+            openLogsOnFailure = false,
+            includeLogsAction = false,
             onLogWarn = onLogWarn,
         )
     }
@@ -87,6 +91,8 @@ internal object VpnAlertNotifications {
             requestCode = FAILURE_PENDING_INTENT_REQUEST_CODE,
             title = title,
             message = message,
+            openLogsOnFailure = true,
+            includeLogsAction = true,
             onLogWarn = onLogWarn,
         )
     }
@@ -97,6 +103,8 @@ internal object VpnAlertNotifications {
         requestCode: Int,
         title: String,
         message: String,
+        openLogsOnFailure: Boolean,
+        includeLogsAction: Boolean,
         onLogWarn: (String) -> Unit,
     ): Boolean =
         runCatching {
@@ -118,10 +126,13 @@ internal object VpnAlertNotifications {
                 PendingIntent.getActivity(
                     context,
                     requestCode,
-                    VpnGrantTrampolineActivity.createIntent(context),
+                    VpnGrantTrampolineActivity.createIntent(
+                        context = context,
+                        openLogsOnFailure = openLogsOnFailure,
+                    ),
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                 )
-            val notification =
+            val builder =
                 NotificationCompat
                     .Builder(context, CHANNEL_ALERT_ID)
                     .setSmallIcon(R.drawable.ic_stat_vpn)
@@ -131,8 +142,21 @@ internal object VpnAlertNotifications {
                     .setContentIntent(contentIntent)
                     .setAutoCancel(true)
                     .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                    .build()
-            manager.notify(notificationId, notification)
+            if (includeLogsAction) {
+                val logsIntent =
+                    PendingIntent.getActivity(
+                        context,
+                        FAILURE_LOGS_ACTION_REQUEST_CODE,
+                        MainActivity.createDiagnosticLogsIntent(context),
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+                    )
+                builder.addAction(
+                    0,
+                    context.getString(R.string.vpn_alert_action_logs),
+                    logsIntent,
+                )
+            }
+            manager.notify(notificationId, builder.build())
             true
         }.onFailure { err ->
             onLogWarn("发送 VPN 告警通知失败: ${err.message}")

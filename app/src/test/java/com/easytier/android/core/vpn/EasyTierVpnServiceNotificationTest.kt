@@ -1,5 +1,6 @@
 package com.easytier.android.core.vpn
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.Service
@@ -9,7 +10,9 @@ import android.content.res.Configuration
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import androidx.core.app.NotificationCompat
+import com.easytier.android.ACTION_OPEN_DIAGNOSTIC_LOGS
 import com.easytier.android.EasyTierApp
+import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
@@ -55,6 +58,7 @@ class EasyTierVpnServiceNotificationTest {
         notificationManager = app.getSystemService(NotificationManager::class.java)
         app.container.diagnosticLogStore.clear()
         notificationManager.cancelAll()
+        shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
     }
 
     @Test
@@ -86,6 +90,18 @@ class EasyTierVpnServiceNotificationTest {
         assertEquals(expectedText, bigText)
         assertNoRawTechnicalTokens(contentText)
         assertNoRawTechnicalTokens(bigText)
+
+        val contentTarget = shadowOf(alertNotification.contentIntent).savedIntent
+        assertEquals(VpnGrantTrampolineActivity::class.java.name, contentTarget.component?.className)
+        assertTrue(contentTarget.getBooleanExtra(VpnGrantTrampolineActivity.EXTRA_OPEN_LOGS_ON_FAILURE, false))
+
+        val actions = alertNotification.actions
+        assertNotNull("Expected Diagnostic logs action button on failure alert", actions)
+        assertEquals(1, actions!!.size)
+        assertEquals(app.getString(R.string.vpn_alert_action_logs), actions[0].title?.toString())
+        val logsTarget = shadowOf(actions[0].actionIntent).savedIntent
+        assertEquals(MainActivity::class.java.name, logsTarget.component?.className)
+        assertEquals(ACTION_OPEN_DIAGNOSTIC_LOGS, logsTarget.action)
 
         val errorLogs =
             app.container.diagnosticLogStore.entries.value.filter {
