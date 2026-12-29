@@ -37,6 +37,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
@@ -70,6 +71,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
@@ -192,6 +194,7 @@ internal fun BasicTab(
         Column(Modifier.padding(vertical = 14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             NetworkNameField(config.networkName, update, validation)
             NetworkSecretField(config.networkSecret, update)
+            PublicServerPrivacyWarning(visible = isUnprotectedPublicServerConfig(config))
         }
     }
 
@@ -975,6 +978,7 @@ internal fun NetworkSecretField(
     val currentUpdate by rememberUpdatedState(update)
     val hideLabel = stringResource(R.string.editor_hide)
     val showLabel = stringResource(R.string.editor_show)
+    val generateLabel = stringResource(R.string.editor_secret_generate)
     val authTitle = stringResource(R.string.biometric_reveal_secret_title)
     val authSubtitle = stringResource(R.string.biometric_reveal_secret_subtitle)
 
@@ -1009,32 +1013,94 @@ internal fun NetworkSecretField(
                 TextObfuscationMode.Hidden
             },
         trailingIcon = {
-            IconButton(
-                onClick = {
-                    if (showSecret) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = {
+                        val generated = generateNetworkSecret()
                         showSecret = false
-                    } else if (networkSecret.isNullOrEmpty()) {
-                        showSecret = true
-                    } else {
-                        secretAuthenticator.authenticate(
-                            context = context,
-                            title = authTitle,
-                            subtitle = authSubtitle,
-                            onAuthenticated = { showSecret = true },
-                            onCancelledOrFailed = {},
-                        )
-                    }
-                },
-            ) {
-                Icon(
-                    imageVector = if (showSecret) AppIcons.Visibility else AppIcons.VisibilityOff,
-                    contentDescription = if (showSecret) hideLabel else showLabel,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                        textState.setTextAndPlaceCursorAtEnd(generated)
+                        currentUpdate { it.copy(networkSecret = generated) }
+                    },
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Refresh,
+                        contentDescription = generateLabel,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                IconButton(
+                    onClick = {
+                        if (showSecret) {
+                            showSecret = false
+                        } else if (networkSecret.isNullOrEmpty()) {
+                            showSecret = true
+                        } else {
+                            secretAuthenticator.authenticate(
+                                context = context,
+                                title = authTitle,
+                                subtitle = authSubtitle,
+                                onAuthenticated = { showSecret = true },
+                                onCancelledOrFailed = {},
+                            )
+                        }
+                    },
+                ) {
+                    Icon(
+                        imageVector = if (showSecret) AppIcons.Visibility else AppIcons.VisibilityOff,
+                        contentDescription = if (showSecret) hideLabel else showLabel,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
         },
         modifier = CardInnerModifier,
     )
+}
+
+internal const val EDITOR_PUBLIC_PRIVACY_WARNING_TAG = "editor_public_server_privacy_warning"
+
+@Composable
+private fun PublicServerPrivacyWarning(visible: Boolean) {
+    val statusColors = LocalStatusColors.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+        exit = shrinkVertically(tween(180, easing = FastOutSlowInEasing)) + fadeOut(tween(120)),
+    ) {
+        Surface(
+            color = statusColors.warningContainer,
+            shape = RoundedCornerShape(12.dp),
+            modifier =
+                CardInnerModifier
+                    .testTag(EDITOR_PUBLIC_PRIVACY_WARNING_TAG),
+        ) {
+            Row(
+                modifier = Modifier.padding(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.Top,
+            ) {
+                Icon(
+                    imageVector = AppIcons.GppMaybe,
+                    contentDescription = null,
+                    tint = statusColors.onWarningContainer,
+                    modifier = Modifier.padding(top = 1.dp).size(18.dp),
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = stringResource(R.string.editor_public_privacy_warning_title),
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        color = statusColors.onWarningContainer,
+                    )
+                    Text(
+                        text = stringResource(R.string.editor_public_privacy_warning_body),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = statusColors.onWarningContainer,
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable

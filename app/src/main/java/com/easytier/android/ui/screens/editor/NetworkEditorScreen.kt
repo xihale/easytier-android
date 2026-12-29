@@ -98,6 +98,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.security.SecureRandom
 
 /** 保存校验失败时的一次性聚焦定位请求（带递增 requestId，支持重复点击保存再次滚动定位）。 */
 internal data class EditorValidationFocusRequest(
@@ -127,15 +128,55 @@ data class EditorSaveResult(
     val deferredOnRunningNetwork: Boolean = false,
 )
 
-/** 按现有网络名挑选首个未占用的默认名：default、default-2、default-3... */
-internal fun nextDefaultNetworkName(existingNames: Collection<String>): String {
-    val taken = existingNames.mapTo(HashSet()) { it.trim() }
-    if ("default" !in taken) return "default"
-    var suffix = 2
-    while ("default-$suffix" in taken) {
-        suffix++
+private val DEFAULT_CREDENTIAL_RANDOM = SecureRandom()
+private const val DEFAULT_NAME_PREFIX = "mesh-"
+private const val DEFAULT_NAME_HEX_BYTES = 4
+private const val DEFAULT_SECRET_LENGTH = 24
+private const val DEFAULT_SECRET_ALPHABET = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+private enum class PendingUnprotectedSaveAction {
+    SaveOnly,
+    SaveAndEnable,
+}
+
+/** 使用加密安全随机数生成默认网络密钥（24 位字母数字）。 */
+internal fun generateNetworkSecret(random: SecureRandom = DEFAULT_CREDENTIAL_RANDOM): String =
+    buildString(DEFAULT_SECRET_LENGTH) {
+        repeat(DEFAULT_SECRET_LENGTH) {
+            append(DEFAULT_SECRET_ALPHABET[random.nextInt(DEFAULT_SECRET_ALPHABET.length)])
+        }
     }
-    return "default-$suffix"
+
+/** 生成不与现有网络重名且非 "default" 的默认私有网络名称（mesh-<8位十六进制>）。 */
+internal fun nextDefaultNetworkName(
+    existingNames: Collection<String>,
+    random: SecureRandom = DEFAULT_CREDENTIAL_RANDOM,
+): String {
+    val taken = existingNames.mapTo(HashSet()) { it.trim().lowercase() }
+    val bytes = ByteArray(DEFAULT_NAME_HEX_BYTES)
+    while (true) {
+        random.nextBytes(bytes)
+        val suffix =
+            buildString(DEFAULT_NAME_HEX_BYTES * 2) {
+                for (b in bytes) {
+                    val v = b.toInt() and 0xFF
+                    append("0123456789abcdef"[v ushr 4])
+                    append("0123456789abcdef"[v and 0x0F])
+                }
+            }
+        val candidate = "$DEFAULT_NAME_PREFIX$suffix"
+        if (candidate.lowercase() !in taken && !candidate.equals("default", ignoreCase = true)) {
+            return candidate
+        }
+    }
+}
+
+/** 判断当前配置是否为未受保护的公共服务器配置（空密钥或使用 default 名称）。 */
+internal fun isUnprotectedPublicServerConfig(config: NetworkConfig): Boolean {
+    if (config.networkingMethod != NetworkingMethod.PublicServer) return false
+    val isBlankSecret = config.networkSecret.isNullOrBlank()
+    val isDefaultName = config.networkName.trim().equals("default", ignoreCase = true)
+    return isBlankSecret || isDefaultName
 }
 
 private object FallbackEditorErrorFormatter : EditorErrorFormatter {
@@ -505,9 +546,11 @@ class EditorViewModel internal constructor(
                         createNewNetwork?.invoke() ?: run {
                             val existingNames = gateway.allNetworks().map { it.config.networkName }
                             val defaultName = nextDefaultNetworkName(existingNames)
+                            val defaultSecret = generateNetworkSecret()
                             NetworksRepository.newNetwork(
                                 NetworkConfig(
                                     networkName = defaultName,
+                                    networkSecret = defaultSecret,
                                     publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
                                 ),
                             )
@@ -1122,21 +1165,41 @@ fun NetworkEditorScreen(
             }
         }
 
-    fun saveAndEnable() {
+    var pendingUnprotectedSave by remember { mutableStateOf<PendingUnprotectedSaveAction?>(null) }
+
+    fun existingOtherNetworkNames(): Set<String> {
         val currentId = network?.id
-        val existingNames =
-            allNetworks
-                .asSequence()
-                .filter { it.id != currentId }
-                .map { it.config.networkName }
-                .toSet()
-        if (vm.validateForSave(existingNames)) {
-            saveAndEnableWithPermission()
+        return allNetworks
+            .asSequence()
+            .filter { it.id != currentId }
+            .map { it.config.networkName }
+            .toSet()
+    }
+
+    fun executeSaveOnly() {
+        vm.saveWithResult(false) { result -> onSaved(result) }
+    }
+
+    fun saveAndEnable() {
+        if (vm.validateForSave(existingOtherNetworkNames())) {
+            val currentConfig = network?.config
+            if (currentConfig != null && isUnprotectedPublicServerConfig(currentConfig)) {
+                pendingUnprotectedSave = PendingUnprotectedSaveAction.SaveAndEnable
+            } else {
+                saveAndEnableWithPermission()
+            }
         }
     }
 
     fun saveOnly() {
-        vm.saveWithResult(false) { result -> onSaved(result) }
+        if (vm.validateForSave(existingOtherNetworkNames())) {
+            val currentConfig = network?.config
+            if (currentConfig != null && isUnprotectedPublicServerConfig(currentConfig)) {
+                pendingUnprotectedSave = PendingUnprotectedSaveAction.SaveOnly
+            } else {
+                executeSaveOnly()
+            }
+        }
     }
 
     Scaffold(
@@ -1474,6 +1537,23 @@ fun NetworkEditorScreen(
                 onBack()
             },
             onDismiss = { showDiscardDialog = false },
+        )
+    }
+
+    pendingUnprotectedSave?.let { action ->
+        ConfirmDialog(
+            title = stringResource(R.string.editor_public_privacy_dialog_title),
+            text = stringResource(R.string.editor_public_privacy_dialog_text),
+            confirmText = stringResource(R.string.editor_public_privacy_dialog_confirm),
+            destructive = true,
+            onConfirm = {
+                pendingUnprotectedSave = null
+                when (action) {
+                    PendingUnprotectedSaveAction.SaveOnly -> executeSaveOnly()
+                    PendingUnprotectedSaveAction.SaveAndEnable -> saveAndEnableWithPermission()
+                }
+            },
+            onDismiss = { pendingUnprotectedSave = null },
         )
     }
 }

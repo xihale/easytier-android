@@ -34,7 +34,7 @@ import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.icons.AppIcons
 
 /**
- * 统一添加网络底部弹窗：扫码、导入文件、从 URL 导入、手动创建与粘贴 TOML 五个清晰入口。
+ * 统一添加网络底部弹窗：手动创建、扫码、导入文件、从 URL 导入与粘贴 TOML 五个清晰入口。
  * 遵循 Calm Instrument 规范：纯净 surface、圆角顶部、零水平分割线。
  */
 @Composable
@@ -105,6 +105,12 @@ internal fun AddNetworkSheetContent(
         Spacer(Modifier.height(12.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             NetworkActionRow(
+                icon = AppIcons.AddCircleOutline,
+                title = stringResource(R.string.networks_add_create_manual),
+                subtitle = stringResource(R.string.networks_add_create_manual_subtitle),
+                onClick = onCreateManual,
+            )
+            NetworkActionRow(
                 icon = AppIcons.QrCodeScanner,
                 title = stringResource(R.string.networks_add_scan_qr),
                 subtitle = stringResource(R.string.networks_add_scan_qr_subtitle),
@@ -121,12 +127,6 @@ internal fun AddNetworkSheetContent(
                 title = stringResource(R.string.networks_add_import_url),
                 subtitle = stringResource(R.string.networks_add_import_url_subtitle),
                 onClick = onImportUrl,
-            )
-            NetworkActionRow(
-                icon = AppIcons.AddCircleOutline,
-                title = stringResource(R.string.networks_add_create_manual),
-                subtitle = stringResource(R.string.networks_add_create_manual_subtitle),
-                onClick = onCreateManual,
             )
             NetworkActionRow(
                 icon = AppIcons.ContentPaste,

@@ -79,6 +79,8 @@
     <string name="networks_sort_recently_used">最近使用</string>
     <string name="networks_empty_title">还没有网络</string>
     <string name="networks_empty_hint">通过公共中继或自建节点，将多台设备互联为私有网格网络。</string>
+    <string name="networks_empty_create_button">创建网络</string>
+    <string name="networks_empty_more_import_options">更多导入方式</string>
     <string name="networks_empty_guide_button">入门指南</string>
     <string name="networks_empty_guide_url">https://easytier.cn/guide/introduction.html</string>
     <string name="networks_empty_guide_open_failed">无法打开浏览器，请检查系统默认应用</string>
@@ -349,6 +351,12 @@
     <string name="editor_name">网络名称</string>
     <string name="editor_secret">网络密钥</string>
     <string name="editor_secret_hint">网络成员共享的密码</string>
+    <string name="editor_secret_generate">生成随机密钥</string>
+    <string name="editor_public_privacy_warning_title">公共服务器未受保护</string>
+    <string name="editor_public_privacy_warning_body">在公共服务器上使用「default」名称或留空密钥可能与其他公开节点互通，建议修改名称并设置随机密钥。</string>
+    <string name="editor_public_privacy_dialog_title">以未受保护的配置保存？</string>
+    <string name="editor_public_privacy_dialog_text">当前配置使用公共服务器且网络名称为「default」或未设置密钥，其他连接到同一公共房间的人可能访问你的网络。确定要继续保存吗？</string>
+    <string name="editor_public_privacy_dialog_confirm">仍要保存</string>
     <string name="editor_hide">隐藏</string>
     <string name="editor_show">显示</string>
     <string name="editor_dhcp">DHCP（自动分配）</string>

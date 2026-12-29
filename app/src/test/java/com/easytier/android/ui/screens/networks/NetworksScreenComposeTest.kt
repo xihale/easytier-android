@@ -131,9 +131,10 @@ class NetworksScreenComposeTest {
     }
 
     @Test
-    fun `empty state hides hero switch and duplicate FAB while opening AddNetworkSheet with four canonical actions`() {
+    fun `empty state creates network directly, opens AddNetworkSheet via more import options, and puts create manual first`() {
         var networksState by mutableStateOf<NetworksListState>(NetworksListState.Loading)
         var showSheet by mutableStateOf(false)
+        var createNetworkClicks = 0
         var scanQrClicks = 0
         var importFileClicks = 0
         var openGuideClicks = 0
@@ -156,6 +157,7 @@ class NetworksScreenComposeTest {
                         )
                     },
                     onOpenAddSheet = { showSheet = true },
+                    onCreateNetwork = { createNetworkClicks++ },
                     onScanQr = { scanQrClicks++ },
                     onImportFile = { importFileClicks++ },
                     onOpenGuide = { openGuideClicks++ },
@@ -194,6 +196,15 @@ class NetworksScreenComposeTest {
         assertFalse(emptyHint.contains("bottom right", ignoreCase = true))
         composeRule.onNodeWithText(emptyHint).assertIsDisplayed()
 
+        // Primary Create network button invokes onCreateNetwork directly in one tap
+        composeRule
+            .onNodeWithText(context.getString(R.string.networks_empty_create_button))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, createNetworkClicks)
+        assertFalse(showSheet)
+
         // Direct empty-state quick actions invoke their callbacks in one tap
         composeRule
             .onNodeWithText(context.getString(R.string.networks_add_scan_qr))
@@ -213,12 +224,19 @@ class NetworksScreenComposeTest {
             .performClick()
         assertEquals(1, openGuideClicks)
 
-        // Primary Add network button opens AddNetworkSheet
-        val addButton = composeRule.onNodeWithText(context.getString(R.string.networks_add_sheet_title))
-        addButton.assertIsDisplayed()
-        addButton.performClick()
+        // Compact More import options trigger opens AddNetworkSheet
+        val moreImportButton =
+            composeRule.onNodeWithText(context.getString(R.string.networks_empty_more_import_options))
+        moreImportButton.assertIsDisplayed()
+        moreImportButton.performClick()
         composeRule.waitForIdle()
 
+        val createManualBounds =
+            composeRule
+                .onNode(
+                    hasText(context.getString(R.string.networks_add_create_manual)) and hasAnyAncestor(isDialog()),
+                ).assertIsDisplayed()
+                .getBoundsInRoot()
         val scanQrBounds =
             composeRule
                 .onNode(
@@ -237,22 +255,16 @@ class NetworksScreenComposeTest {
                     hasText(context.getString(R.string.networks_add_import_url)) and hasAnyAncestor(isDialog()),
                 ).assertIsDisplayed()
                 .getBoundsInRoot()
-        val createManualBounds =
-            composeRule
-                .onNode(
-                    hasText(context.getString(R.string.networks_add_create_manual)) and hasAnyAncestor(isDialog()),
-                ).assertIsDisplayed()
-                .getBoundsInRoot()
         val pasteTomlBounds =
             composeRule
                 .onNode(
                     hasText(context.getString(R.string.networks_add_paste_toml)) and hasAnyAncestor(isDialog()),
                 ).assertIsDisplayed()
                 .getBoundsInRoot()
+        assertTrue(createManualBounds.top < scanQrBounds.top)
         assertTrue(scanQrBounds.top < importFileBounds.top)
         assertTrue(importFileBounds.top < importUrlBounds.top)
-        assertTrue(importUrlBounds.top < createManualBounds.top)
-        assertTrue(createManualBounds.top < pasteTomlBounds.top)
+        assertTrue(importUrlBounds.top < pasteTomlBounds.top)
     }
 
     @Test

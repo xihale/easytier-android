@@ -907,6 +907,7 @@ fun NetworksScreen(
             )
         },
         onOpenAddSheet = { showAddSheet = true },
+        onCreateNetwork = onCreateNetwork,
         onScanQr = { showQrScanner = true },
         onImportFile = launchImportFile,
         onOpenGuide = openGuide,
@@ -1247,6 +1248,7 @@ internal fun NetworksScreenContent(
     onToggleEnabled: (SavedNetwork, Boolean) -> Unit,
     onEditNetwork: (String) -> Unit,
     onRequestDelete: (SavedNetwork) -> Unit,
+    onCreateNetwork: () -> Unit = {},
     hasSavedNetworks: Boolean = (networksState as? NetworksListState.Loaded)?.networks?.isNotEmpty() == true,
     searchActive: Boolean = false,
     searchQuery: String = "",
@@ -1548,6 +1550,7 @@ internal fun NetworksScreenContent(
                         if (!hasSavedNetworks) {
                             item(key = "empty") {
                                 NetworksEmptyOnboarding(
+                                    onCreateNetwork = onCreateNetwork,
                                     onOpenAddSheet = onOpenAddSheet,
                                     onScanQr = onScanQr,
                                     onImportFile = onImportFile,
@@ -2709,6 +2712,7 @@ internal fun RoundCheckbox(
 
 @Composable
 private fun NetworksEmptyOnboarding(
+    onCreateNetwork: () -> Unit,
     onOpenAddSheet: () -> Unit,
     onScanQr: () -> Unit,
     onImportFile: () -> Unit,
@@ -2727,10 +2731,10 @@ private fun NetworksEmptyOnboarding(
             hint = stringResource(R.string.networks_empty_hint),
         )
         Spacer(Modifier.height(20.dp))
-        Button(onClick = onOpenAddSheet) {
+        Button(onClick = onCreateNetwork) {
             Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
             Text(
-                text = stringResource(R.string.networks_add_sheet_title),
+                text = stringResource(R.string.networks_empty_create_button),
                 modifier = Modifier.padding(start = 6.dp),
             )
         }
@@ -2757,7 +2761,11 @@ private fun NetworksEmptyOnboarding(
                 )
             }
         }
-        Spacer(Modifier.height(20.dp))
+        Spacer(Modifier.height(8.dp))
+        TextButton(onClick = onOpenAddSheet) {
+            Text(text = stringResource(R.string.networks_empty_more_import_options))
+        }
+        Spacer(Modifier.height(12.dp))
         OutlinedButton(
             onClick = onOpenGuide,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
