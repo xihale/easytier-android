@@ -118,6 +118,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.easytier.android.R
+import com.easytier.android.core.prepareFileShareIntent
 import com.easytier.android.core.toml.TomlGenerator
 import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.toml.TomlParseOutput
@@ -3150,29 +3151,20 @@ internal suspend fun prepareZipShareIntent(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     uriProvider: (Context, String, File) -> Uri = FileProvider::getUriForFile,
 ): Result<Intent> =
-    withContext(dispatcher) {
-        try {
-            val file =
-                writeZipBytesToCacheFile(
-                    context = context,
-                    bytes = bytes,
-                    fileName = fileName,
-                    dispatcher = dispatcher,
-                ).getOrThrow()
-            val uri = uriProvider(context, "${context.packageName}.fileprovider", file)
-            val send =
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "application/zip"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, fileName)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            Result.success(send)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    prepareFileShareIntent(
+        context = context,
+        mimeType = "application/zip",
+        subject = fileName,
+        includeClipData = false,
+        dispatcher = dispatcher,
+        uriProvider = uriProvider,
+    ) {
+        writeZipBytesToCacheFile(
+            context = context,
+            bytes = bytes,
+            fileName = fileName,
+            dispatcher = dispatcher,
+        ).getOrThrow()
     }
 
 internal suspend fun queryImportMetadata(

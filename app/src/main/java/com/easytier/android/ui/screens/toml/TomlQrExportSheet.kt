@@ -55,6 +55,7 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.easytier.android.R
+import com.easytier.android.core.prepareFileShareIntent
 import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.components.SkeletonQrPlaceholder
@@ -136,30 +137,21 @@ internal suspend fun prepareQrPngShareIntent(
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     uriProvider: (Context, String, File) -> Uri = FileProvider::getUriForFile,
 ): Result<Intent> =
-    withContext(dispatcher) {
-        try {
-            val file =
-                TomlQrImageHelper
-                    .writeQrPngToCacheFile(
-                        context = context,
-                        bitmap = bitmap,
-                        fileName = fileName,
-                        dispatcher = dispatcher,
-                    ).getOrThrow()
-            val uri = uriProvider(context, "${context.packageName}.fileprovider", file)
-            val send =
-                Intent(Intent.ACTION_SEND).apply {
-                    type = "image/png"
-                    putExtra(Intent.EXTRA_STREAM, uri)
-                    putExtra(Intent.EXTRA_SUBJECT, fileName)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-            Result.success(send)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+    prepareFileShareIntent(
+        context = context,
+        mimeType = "image/png",
+        subject = fileName,
+        includeClipData = false,
+        dispatcher = dispatcher,
+        uriProvider = uriProvider,
+    ) {
+        TomlQrImageHelper
+            .writeQrPngToCacheFile(
+                context = context,
+                bitmap = bitmap,
+                fileName = fileName,
+                dispatcher = dispatcher,
+            ).getOrThrow()
     }
 
 internal val LocalQrPngShareIntentPreparer =
