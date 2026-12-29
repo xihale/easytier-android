@@ -163,4 +163,6 @@ data class SavedNetwork(
     val lastUsedAt: Long = 0L,
     val splitTunnelOverride: SplitTunnelOverride? = null,
     val lastUsedExitNode: String? = null,
+    val isPinned: Boolean = false,
+    val sortOrder: Int = Int.MAX_VALUE,
 )

@@ -534,7 +534,9 @@ internal class AutoTunnelCoordinator(
         when (network.transport) {
             NetworkTransport.WIFI -> {
                 val ssid = if (network.locationPermissionGranted) network.normalizedSsid else null
-                ssid != null && ssid !in config.trustedWifiSsids && config.connectOnUntrustedWifi
+                ssid != null &&
+                    !isTrustedWifiSsid(ssid, config.trustedWifiSsids, config.useWildcards) &&
+                    config.connectOnUntrustedWifi
             }
 
             NetworkTransport.CELLULAR -> {
