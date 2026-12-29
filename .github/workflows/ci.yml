@@ -65,6 +65,9 @@ jobs:
       - name: Test release tag check script
         run: bash .github/scripts/test_check_release_tag.sh
 
+      - name: Test JNI tag immutability check script
+        run: bash .github/scripts/test_check_jni_tag_immutable.sh
+
       - name: Test code change detection script
         run: bash .github/scripts/test_detect_code_changes.sh
 

@@ -142,6 +142,24 @@ if [ -n "$staged_release_tag_files" ]; then
     fi
 fi
 
+staged_jni_tag_immutable_files="$(git diff --cached --name-only --diff-filter=ACMRD -- .github/scripts/check_jni_tag_immutable.sh .github/scripts/test_check_jni_tag_immutable.sh .github/workflows/jni-build.yml || true)"
+
+if [ -n "$staged_jni_tag_immutable_files" ]; then
+    unstaged_jni_tag_immutable_files="$(git status --porcelain -- .github/scripts/check_jni_tag_immutable.sh .github/scripts/test_check_jni_tag_immutable.sh | awk 'substr($0, 2, 1) != " " { print }' || true)"
+    if [ -n "$unstaged_jni_tag_immutable_files" ]; then
+        echo "Warning: unstaged or untracked changes detected in JNI tag immutability scripts:" >&2
+        printf '%s\n' "$unstaged_jni_tag_immutable_files" >&2
+        echo "Note: test_check_jni_tag_immutable.sh runs against the working tree, not the Git index." >&2
+    fi
+    echo "Running test_check_jni_tag_immutable.sh for staged JNI tag immutability changes..."
+    if ! bash .github/scripts/test_check_jni_tag_immutable.sh; then
+        echo "" >&2
+        echo "Commit rejected: JNI tag immutability checker regression tests failed." >&2
+        echo "Fix the failing checks in .github/scripts/check_jni_tag_immutable.sh or .github/scripts/test_check_jni_tag_immutable.sh, re-stage your changes, and commit again." >&2
+        exit 1
+    fi
+fi
+
 run_linter_on_files() {
     linter_cmd="$1"
     file_list="$2"
