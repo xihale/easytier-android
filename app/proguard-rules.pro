@@ -15,3 +15,10 @@
     public <init>();
 }
 
+# Room 2.2.5 (transitively pulled in by Glance -> WorkManager 2.7.1) only keeps
+# RoomDatabase subclasses without their no-arg constructor under R8 full mode,
+# causing WorkDatabase_Impl instantiation to fail at startup.
+-keep class * extends androidx.room.RoomDatabase {
+    public <init>();
+}
+
