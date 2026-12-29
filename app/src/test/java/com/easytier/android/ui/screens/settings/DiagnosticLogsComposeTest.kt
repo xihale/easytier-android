@@ -35,6 +35,7 @@ import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.R
 import com.easytier.android.core.diagnostics.DiagnosticLogEntry
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
@@ -120,6 +121,7 @@ class DiagnosticLogsComposeTest {
 
     @Test
     fun `status screen error state shows view logs button and triggers navigation callback`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
         var openedLogs = false
         val rxHistory = MutableStateFlow<List<Long>>(emptyList())
         val txHistory = MutableStateFlow<List<Long>>(emptyList())
@@ -137,6 +139,11 @@ class DiagnosticLogsComposeTest {
             }
         }
 
+        composeRule
+            .onNodeWithText(context.getString(R.string.status_error_details_show))
+            .assertIsDisplayed()
+            .performClick()
+        composeRule.waitForIdle()
         composeRule.onNodeWithText("Failed to bind TUN interface").assertIsDisplayed()
         composeRule.onNodeWithText("View diagnostic logs").assertIsDisplayed().performClick()
         assertTrue(openedLogs)
