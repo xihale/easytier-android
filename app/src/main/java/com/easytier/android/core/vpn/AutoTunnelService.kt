@@ -668,7 +668,13 @@ class AutoTunnelService : Service() {
             else -> NetworkTransport.OTHER
         }
 
-    private fun postBlockedNotification(reason: AutoTunnelBlockReason) {
+    internal fun postBlockedNotification(reason: AutoTunnelBlockReason) {
+        if (reason == AutoTunnelBlockReason.VPN_PERMISSION_REQUIRED &&
+            !VpnAlertNotifications.tryAcquirePermissionAlertSlot()
+        ) {
+            Log.d(TAG, "跳过重复的 VPN 授权提醒通知")
+            return
+        }
         val (titleRes, bodyRes, targetIntent) =
             when (reason) {
                 AutoTunnelBlockReason.VPN_PERMISSION_REQUIRED -> {
