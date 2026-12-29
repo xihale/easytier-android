@@ -71,6 +71,7 @@ import com.easytier.android.ui.screens.status.RemoteSubnetRouteUiModel
 import com.easytier.android.ui.screens.status.StatusScreenContent
 import com.easytier.android.ui.screens.status.StatusUiState
 import com.easytier.android.ui.screens.status.SubnetRoutesSheet
+import com.easytier.android.ui.screens.status.projectLocalNodes
 import com.easytier.android.ui.theme.Background
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.ui.theme.OnPrimary
@@ -444,7 +445,15 @@ class AccessibilityContractTest {
                 StatusScreenContent(
                     uiState =
                         StatusUiState(
-                            running = listOf("mesh" to nodeInfo),
+                            runningNetworks = listOf("mesh"),
+                            localNodes =
+                                projectLocalNodes(
+                                    mapOf(
+                                        "mesh" to
+                                            com.easytier.android.core.engine.InstanceState
+                                                .Running(nodeInfo),
+                                    ),
+                                ),
                             peers = listOf(peer),
                             filteredPeers = listOf(peer),
                         ),
@@ -911,7 +920,15 @@ class AccessibilityContractTest {
                 StatusScreenContent(
                     uiState =
                         StatusUiState(
-                            running = listOf("mesh" to nodeInfo),
+                            runningNetworks = listOf("mesh"),
+                            localNodes =
+                                projectLocalNodes(
+                                    mapOf(
+                                        "mesh" to
+                                            com.easytier.android.core.engine.InstanceState
+                                                .Running(nodeInfo),
+                                    ),
+                                ),
                             exitNodes =
                                 listOf(
                                     NetworkExitNodeUiModel(

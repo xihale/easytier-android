@@ -146,6 +146,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
@@ -297,11 +298,26 @@ data class NetworkTrafficBytes(
     val txBytes: Long,
 )
 
-/** 状态页不可变聚合快照：在后台线程完成排序、投影、筛选与流量汇总，主线程零推导开销。 */
+/** 状态页实时流量汇总：从 engine.states 轻量聚合，仅由 TrafficCard 与 TrafficRateTracker 订阅。 */
+@Immutable
+data class StatusTrafficSummary(
+    val rxTotal: Long = 0L,
+    val txTotal: Long = 0L,
+    val networkTrafficTotals: Map<String, NetworkTrafficBytes> = emptyMap(),
+)
+
+/** 单个对等节点的实时遥测指标（延迟胶囊与传输协议标签），供叶节点组件按 key 局部订阅。 */
+@Immutable
+data class PeerLiveMetrics(
+    val latencyBadge: PeerLatencyBadge = PeerLatencyBadge(connecting = true, latencyMs = null, tier = LatencyTier.NEUTRAL),
+    val protoLabel: String? = null,
+)
+
+/** 状态页不可变拓扑快照：在后台线程完成排序、投影与筛选，不含高频字节计数与原始运行态快照。 */
 @Immutable
 data class StatusUiState(
-    val running: List<Pair<String, NetworkInstanceRunningInfo>> = emptyList(),
-    val localNodes: LocalNodeListUiModel = projectLocalNodes(running),
+    val runningNetworks: List<String> = emptyList(),
+    val localNodes: LocalNodeListUiModel = LocalNodeListUiModel(),
     val magicDnsZones: Map<String, String> = emptyMap(),
     val networkPinScopes: Map<String, String> = emptyMap(),
     val peers: List<PeerRowUiModel> = emptyList(),
@@ -309,15 +325,17 @@ data class StatusUiState(
     val exitNodeSummaries: ExitNodeSummaryListUiModel = projectExitNodeSummaries(exitNodes),
     val subnetRoutes: List<NetworkSubnetRoutesUiModel> = emptyList(),
     val filteredPeers: List<PeerRowUiModel> = peers,
+    val pinnedPeerRows: List<PeerRowUiModel> = filteredPeers.filter { it.isPinned },
+    val unpinnedPeerRows: List<PeerRowUiModel> = filteredPeers.filterNot { it.isPinned },
     val pinnedPeers: Set<String> = emptySet(),
     val hasDirectPeer: Boolean = false,
     val hasMultiplePeerTypes: Boolean = false,
-    val rxTotal: Long = 0L,
-    val txTotal: Long = 0L,
-    val networkTrafficTotals: Map<String, NetworkTrafficBytes> = emptyMap(),
     val isStarting: Boolean = false,
     val errorMessage: String? = null,
-)
+) {
+    val hasRunningNetworks: Boolean
+        get() = runningNetworks.isNotEmpty() || localNodes.items.isNotEmpty()
+}
 
 private fun projectLocalNode(
     network: String,
@@ -337,12 +355,92 @@ private fun projectLocalNode(
     )
 }
 
-private fun projectLocalNodes(running: List<Pair<String, NetworkInstanceRunningInfo>>): LocalNodeListUiModel =
-    if (running.isEmpty()) {
-        LocalNodeListUiModel()
-    } else {
-        LocalNodeListUiModel(running.map { (network, info) -> projectLocalNode(network, info) })
+private fun projectLocalNodesFromStates(
+    states: Map<String, InstanceState>,
+    savedNetworks: List<SavedNetwork> = emptyList(),
+): LocalNodeListUiModel {
+    if (states.isEmpty()) return LocalNodeListUiModel()
+    val savedById = if (savedNetworks.isEmpty()) emptyMap() else savedNetworks.associateBy { it.id }
+    val savedByName = if (savedNetworks.isEmpty()) emptyMap() else savedNetworks.associateBy { it.config.networkName }
+    val items =
+        states.entries
+            .mapNotNull { (instanceKey, state) ->
+                val runningState = state as? InstanceState.Running ?: return@mapNotNull null
+                val saved = savedById[instanceKey] ?: savedByName[instanceKey]
+                val displayName = saved?.config?.networkName?.takeIf { it.isNotBlank() } ?: instanceKey
+                projectLocalNode(displayName, runningState.info)
+            }.sortedBy { it.network }
+    return if (items.isEmpty()) LocalNodeListUiModel() else LocalNodeListUiModel(items)
+}
+
+internal fun projectStatusTrafficSummary(states: Map<String, InstanceState>): StatusTrafficSummary {
+    if (states.isEmpty()) return StatusTrafficSummary()
+    var rxTotal = 0L
+    var txTotal = 0L
+    var networkTrafficTotals: LinkedHashMap<String, NetworkTrafficBytes>? = null
+    for ((instanceKey, state) in states) {
+        val runningState = state as? InstanceState.Running ?: continue
+        var networkRx = 0L
+        var networkTx = 0L
+        for (peer in runningState.info.peers) {
+            for (conn in peer.conns) {
+                val stats = conn.stats
+                if (stats != null) {
+                    networkRx += stats.rxBytesLong
+                    networkTx += stats.txBytesLong
+                }
+            }
+        }
+        val totals = networkTrafficTotals ?: LinkedHashMap<String, NetworkTrafficBytes>().also { networkTrafficTotals = it }
+        totals[instanceKey] = NetworkTrafficBytes(rxBytes = networkRx, txBytes = networkTx)
+        rxTotal += networkRx
+        txTotal += networkTx
     }
+    val totals = networkTrafficTotals ?: return StatusTrafficSummary()
+    return StatusTrafficSummary(
+        rxTotal = rxTotal,
+        txTotal = txTotal,
+        networkTrafficTotals = totals,
+    )
+}
+
+internal fun projectPeerLiveMetrics(
+    states: Map<String, InstanceState>,
+    savedNetworks: List<SavedNetwork> = emptyList(),
+): Map<String, PeerLiveMetrics> {
+    if (states.isEmpty()) return emptyMap()
+    val savedById = if (savedNetworks.isEmpty()) emptyMap() else savedNetworks.associateBy { it.id }
+    val savedByName = if (savedNetworks.isEmpty()) emptyMap() else savedNetworks.associateBy { it.config.networkName }
+    var metrics: LinkedHashMap<String, PeerLiveMetrics>? = null
+    for ((instanceKey, state) in states) {
+        val runningState = state as? InstanceState.Running ?: continue
+        val info = runningState.info
+        if (info.routes.isEmpty()) continue
+        val saved = savedById[instanceKey] ?: savedByName[instanceKey]
+        val network = saved?.config?.networkName?.takeIf { it.isNotBlank() } ?: instanceKey
+        val peersById =
+            if (info.peers.isEmpty()) {
+                emptyMap()
+            } else {
+                info.peers.associateBy { it.peerId }
+            }
+        val map = metrics ?: LinkedHashMap<String, PeerLiveMetrics>(info.routes.size).also { metrics = it }
+        for (route in info.routes) {
+            val conn = peersById[route.peerId]?.defaultConn
+            map["$network-${route.peerId}"] =
+                PeerLiveMetrics(
+                    latencyBadge = peerLatencyBadge(conn?.stats?.latencyMs, route.pathLatency),
+                    protoLabel = conn?.tunnel?.protoLabel,
+                )
+        }
+    }
+    return metrics ?: emptyMap()
+}
+
+internal fun projectLocalNodes(
+    states: Map<String, InstanceState>,
+    savedNetworks: List<SavedNetwork> = emptyList(),
+): LocalNodeListUiModel = projectLocalNodesFromStates(states, savedNetworks)
 
 private fun projectExitNodeSummaries(exitNodes: List<NetworkExitNodeUiModel>): ExitNodeSummaryListUiModel =
     if (exitNodes.isEmpty()) {
@@ -432,8 +530,8 @@ internal fun projectStatusUiState(
                     pinScope = pinScope,
                 )
             }.sortedBy { it.displayName }
-    val running = runningEntries.map { entry -> entry.displayName to entry.info }
-    if (running.isEmpty()) {
+    val runningNetworks = runningEntries.map { entry -> entry.displayName }
+    if (runningNetworks.isEmpty()) {
         val isStarting = states.values.any { it is InstanceState.Starting }
         val errorMessage =
             states.values
@@ -446,18 +544,15 @@ internal fun projectStatusUiState(
             errorMessage = errorMessage,
         )
     }
-    val multi = running.size > 1
+    val multi = runningNetworks.size > 1
     var hasDirectPeer = false
-    var rxTotal = 0L
-    var txTotal = 0L
-    val networkTrafficTotals = LinkedHashMap<String, NetworkTrafficBytes>(running.size)
     val magicDnsZones = LinkedHashMap<String, String>()
-    val networkPinScopes = LinkedHashMap<String, String>(running.size)
+    val networkPinScopes = LinkedHashMap<String, String>(runningNetworks.size)
     val peers = ArrayList<PeerRowUiModel>()
-    val localNodes = ArrayList<LocalNodeUiModel>(running.size)
-    val exitNodes = ArrayList<NetworkExitNodeUiModel>(running.size)
-    val exitNodeSummaries = ArrayList<ExitNodeSummaryUiModel>(running.size)
-    val subnetRoutes = ArrayList<NetworkSubnetRoutesUiModel>(running.size)
+    val localNodes = ArrayList<LocalNodeUiModel>(runningNetworks.size)
+    val exitNodes = ArrayList<NetworkExitNodeUiModel>(runningNetworks.size)
+    val exitNodeSummaries = ArrayList<ExitNodeSummaryUiModel>(runningNetworks.size)
+    val subnetRoutes = ArrayList<NetworkSubnetRoutesUiModel>(runningNetworks.size)
     for ((network, info, saved, pinScope) in runningEntries) {
         networkPinScopes[network] = pinScope
         localNodes.add(projectLocalNode(network, info))
@@ -483,20 +578,6 @@ internal fun projectStatusUiState(
         val otherCandidates = ArrayList<ExitNodeCandidateUiModel>()
         val advertisedByCidr = LinkedHashMap<ParsedCidr, LinkedHashSet<String>>()
 
-        var networkRx = 0L
-        var networkTx = 0L
-        for (peer in info.peers) {
-            for (conn in peer.conns) {
-                val stats = conn.stats
-                if (stats != null) {
-                    networkRx += stats.rxBytesLong
-                    networkTx += stats.txBytesLong
-                }
-            }
-        }
-        networkTrafficTotals[network] = NetworkTrafficBytes(rxBytes = networkRx, txBytes = networkTx)
-        rxTotal += networkRx
-        txTotal += networkTx
         for (pair in info.peerRoutePairs()) {
             val route = pair.route
             val isDirect = route.isDirect
@@ -636,8 +717,9 @@ internal fun projectStatusUiState(
             ),
         )
     }
+    val (pinnedPeerRows, unpinnedPeerRows) = peers.partition { it.isPinned }
     return StatusUiState(
-        running = running,
+        runningNetworks = runningNetworks,
         localNodes = LocalNodeListUiModel(localNodes),
         magicDnsZones = magicDnsZones,
         networkPinScopes = networkPinScopes,
@@ -646,12 +728,11 @@ internal fun projectStatusUiState(
         exitNodeSummaries = ExitNodeSummaryListUiModel(exitNodeSummaries),
         subnetRoutes = subnetRoutes,
         filteredPeers = peers,
+        pinnedPeerRows = pinnedPeerRows,
+        unpinnedPeerRows = unpinnedPeerRows,
         pinnedPeers = pinnedPeers,
         hasDirectPeer = hasDirectPeer,
         hasMultiplePeerTypes = hasMultiplePeerTypes(peers),
-        rxTotal = rxTotal,
-        txTotal = txTotal,
-        networkTrafficTotals = networkTrafficTotals,
     )
 }
 
@@ -755,6 +836,35 @@ internal fun resolvePeerDetail(
     )
 }
 
+internal fun resolvePeerDetailFromStates(
+    states: Map<String, InstanceState>,
+    network: String,
+    peerId: Long,
+    savedNetworks: List<SavedNetwork> = emptyList(),
+    magicDnsZones: Map<String, String> = emptyMap(),
+    pinnedPeers: Set<String> = emptySet(),
+    networkPinScopes: Map<String, String> = emptyMap(),
+): PeerDetailData? {
+    val savedById = if (savedNetworks.isEmpty()) emptyMap() else savedNetworks.associateBy { it.id }
+    val savedByName = if (savedNetworks.isEmpty()) emptyMap() else savedNetworks.associateBy { it.config.networkName }
+    val info =
+        states.entries
+            .firstNotNullOfOrNull { (instanceKey, state) ->
+                val runningState = state as? InstanceState.Running ?: return@firstNotNullOfOrNull null
+                val saved = savedById[instanceKey] ?: savedByName[instanceKey]
+                val displayName = saved?.config?.networkName?.takeIf { it.isNotBlank() } ?: instanceKey
+                if (displayName == network) runningState.info else null
+            } ?: return null
+    return resolvePeerDetail(
+        running = listOf(network to info),
+        network = network,
+        peerId = peerId,
+        magicDnsZones = magicDnsZones,
+        pinnedPeers = pinnedPeers,
+        networkPinScopes = networkPinScopes,
+    )
+}
+
 internal fun resolveMagicDnsFqdn(
     hostname: String,
     dnsZone: String?,
@@ -780,6 +890,7 @@ internal fun projectStatusUiStateFlow(
     pinnedPeers: Flow<Set<String>> = flowOf(emptySet()),
     scope: CoroutineScope,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
+    projector: (Map<String, InstanceState>, List<SavedNetwork>, Set<String>) -> StatusUiState = ::projectStatusUiState,
 ): StateFlow<StatusUiState> =
     combine(
         states,
@@ -787,12 +898,63 @@ internal fun projectStatusUiStateFlow(
         pinnedPeers.onStart { emit(emptySet()) }.distinctUntilChanged(),
     ) { stateMap, networks, pinned ->
         Triple(stateMap, networks, pinned)
-    }.mapLatest { (stateMap, networks, pinned) -> projectStatusUiState(stateMap, networks, pinned) }
+    }.mapLatest { (stateMap, networks, pinned) -> projector(stateMap, networks, pinned) }
         .flowOn(dispatcher)
         .stateIn(
             scope = scope,
             started = SharingStarted.WhileSubscribed(5_000),
             initialValue = StatusUiState(),
+        )
+
+internal fun projectStatusTrafficSummaryFlow(
+    states: StateFlow<Map<String, InstanceState>>,
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<StatusTrafficSummary> =
+    states
+        .map(::projectStatusTrafficSummary)
+        .flowOn(dispatcher)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = StatusTrafficSummary(),
+        )
+
+internal fun projectPeerLiveMetricsFlow(
+    states: StateFlow<Map<String, InstanceState>>,
+    savedNetworks: Flow<List<SavedNetwork>> = flowOf(emptyList()),
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<Map<String, PeerLiveMetrics>> =
+    combine(
+        states,
+        savedNetworks.onStart { emit(emptyList()) },
+        ::projectPeerLiveMetrics,
+    ).flowOn(dispatcher)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = emptyMap(),
+        )
+
+internal fun projectLocalNodesFlow(
+    states: StateFlow<Map<String, InstanceState>>,
+    savedNetworks: Flow<List<SavedNetwork>> = flowOf(emptyList()),
+    scope: CoroutineScope,
+    dispatcher: CoroutineDispatcher = Dispatchers.Default,
+): StateFlow<LocalNodeListUiModel> =
+    combine(
+        states,
+        savedNetworks.onStart { emit(emptyList()) },
+        ::projectLocalNodesFromStates,
+    ).flowOn(dispatcher)
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000),
+            initialValue = LocalNodeListUiModel(),
         )
 
 /** 出口节点配置变更与单实例重载结果。 */
@@ -1110,7 +1272,16 @@ internal fun filterStatusUiStateFlow(
 ): StateFlow<StatusUiState> =
     combine(baseState, searchQuery, filterType) { state, query, filter ->
         val filtered = filterPeers(state.peers, query, filter)
-        if (filtered === state.filteredPeers) state else state.copy(filteredPeers = filtered)
+        if (filtered === state.filteredPeers) {
+            state
+        } else {
+            val (pinnedRows, unpinnedRows) = filtered.partition { it.isPinned }
+            state.copy(
+                filteredPeers = filtered,
+                pinnedPeerRows = pinnedRows,
+                unpinnedPeerRows = unpinnedRows,
+            )
+        }
     }.flowOn(dispatcher)
         .stateIn(
             scope = scope,
@@ -1118,31 +1289,42 @@ internal fun filterStatusUiStateFlow(
             initialValue = StatusUiState(),
         )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 internal fun deriveSelectedPeerDetailFlow(
+    states: StateFlow<Map<String, InstanceState>>,
     uiState: StateFlow<StatusUiState>,
     selectedPeerKey: MutableStateFlow<Pair<String, Long>?>,
+    savedNetworks: Flow<List<SavedNetwork>> = flowOf(emptyList()),
     scope: CoroutineScope,
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
 ): StateFlow<PeerDetailData?> =
-    combine(uiState, selectedPeerKey) { state, key ->
-        if (key == null) {
-            null
-        } else {
-            val detail =
-                resolvePeerDetail(
-                    running = state.running,
-                    network = key.first,
-                    peerId = key.second,
-                    magicDnsZones = state.magicDnsZones,
-                    pinnedPeers = state.pinnedPeers,
-                    networkPinScopes = state.networkPinScopes,
-                )
-            if (detail == null) {
-                selectedPeerKey.compareAndSet(key, null)
+    selectedPeerKey
+        .flatMapLatest { key ->
+            if (key == null) {
+                flowOf(null)
+            } else {
+                combine(
+                    states,
+                    savedNetworks.onStart { emit(emptyList()) },
+                    uiState,
+                ) { stateMap, networks, state ->
+                    val detail =
+                        resolvePeerDetailFromStates(
+                            states = stateMap,
+                            network = key.first,
+                            peerId = key.second,
+                            savedNetworks = networks,
+                            magicDnsZones = state.magicDnsZones,
+                            pinnedPeers = state.pinnedPeers,
+                            networkPinScopes = state.networkPinScopes,
+                        )
+                    if (detail == null) {
+                        selectedPeerKey.compareAndSet(key, null)
+                    }
+                    detail
+                }
             }
-            detail
-        }
-    }.flowOn(dispatcher)
+        }.flowOn(dispatcher)
         .stateIn(
             scope = scope,
             started = SharingStarted.WhileSubscribed(5_000),
@@ -1161,7 +1343,7 @@ internal fun shouldEnableSharedPulse(
         !showSubnetRoutesSheet
 
 /**
- * 流量速率采样器：直接复用后台投影好的 [StatusUiState.networkTrafficTotals]，
+ * 流量速率采样器：直接复用后台聚合好的 [StatusTrafficSummary.networkTrafficTotals]，
  * 按网络独立计算增量并除以实际单调经过时间，维护 60 拍滚动历史，避免网络切换、计数器重置或后台恢复产生伪峰值。
  */
 internal class TrafficRateTracker(
@@ -1194,13 +1376,13 @@ internal class TrafficRateTracker(
         _txRateHistory.value = emptyList()
     }
 
-    /** 根据已投影的 [StatusUiState] 按网络计算增量与实际耗时速率并记录一拍样本。 */
-    fun sample(state: StatusUiState) {
-        if (state.running.isEmpty()) {
+    /** 根据已聚合的 [StatusTrafficSummary] 按网络计算增量与实际耗时速率并记录一拍样本。 */
+    fun sample(summary: StatusTrafficSummary) {
+        if (summary.networkTrafficTotals.isEmpty()) {
             resetBaseline()
             return
         }
-        val currentSnapshots = extractSnapshots(state)
+        val currentSnapshots = summary.networkTrafficTotals
         val nowMs = clockMs()
         val prevTimeMs = lastSampleTimeMs
 
@@ -1256,14 +1438,6 @@ internal class TrafficRateTracker(
         }
     }
 
-    private fun extractSnapshots(state: StatusUiState): Map<String, NetworkTrafficBytes> {
-        if (state.networkTrafficTotals.isNotEmpty()) {
-            return state.networkTrafficTotals
-        }
-        val singleNetwork = state.running.singleOrNull()?.first ?: return emptyMap()
-        return mapOf(singleNetwork to NetworkTrafficBytes(rxBytes = state.rxTotal, txBytes = state.txTotal))
-    }
-
     companion object {
         internal const val HISTORY_LEN = 60
         internal const val TICK_SEC = 2L
@@ -1297,6 +1471,9 @@ internal suspend fun runStatusRatePolling(
     }
 }
 
+/** 测试用状态页根内容重组观察点：生产环境恒为 null，无运行时订阅开销。 */
+internal val LocalStatusScreenContentCompositionObserver = staticCompositionLocalOf<(() -> Unit)?> { null }
+
 /** 测试用重组观察点：生产环境恒为 null，无运行时订阅开销。 */
 internal val LocalPeerRowCompositionObserver = staticCompositionLocalOf<((String) -> Unit)?> { null }
 
@@ -1318,6 +1495,7 @@ class StatusViewModel(
     },
 ) : ViewModel() {
     val states = container.engine.states
+    val topologyStates = container.engine.topologyStates
     val lifecycleState = container.vpnController.lifecycleState
     val serviceRunning = container.vpnController.serviceRunning
     val isNetworkAvailable = container.vpnController.isNetworkAvailable
@@ -1352,7 +1530,7 @@ class StatusViewModel(
 
     private val baseUiState: StateFlow<StatusUiState> =
         projectStatusUiStateFlow(
-            states = states,
+            states = topologyStates,
             savedNetworks = container.networksRepository.networks,
             pinnedPeers =
                 container.settingsRepository.settings
@@ -1362,10 +1540,38 @@ class StatusViewModel(
             dispatcher = projectionDispatcher,
         )
 
+    /** 实时流量汇总流：仅由 TrafficCard 与 TrafficRateTracker 订阅。 */
+    val trafficSummary: StateFlow<StatusTrafficSummary> =
+        projectStatusTrafficSummaryFlow(
+            states = states,
+            scope = viewModelScope,
+            dispatcher = projectionDispatcher,
+        )
+
+    /** 对等节点实时遥测流（延迟与协议标签）：仅由叶节点 PeerRow / ExitNodeOptionRow 按 key 局部订阅。 */
+    val peerLiveMetrics: StateFlow<Map<String, PeerLiveMetrics>> =
+        projectPeerLiveMetricsFlow(
+            states = states,
+            savedNetworks = container.networksRepository.networks,
+            scope = viewModelScope,
+            dispatcher = projectionDispatcher,
+        )
+
+    /** 本机节点元数据流（STUN NAT、公网 IP、监听端口）：仅由 NodeInfoCard 局部订阅。 */
+    val localNodes: StateFlow<LocalNodeListUiModel> =
+        projectLocalNodesFlow(
+            states = states,
+            savedNetworks = container.networksRepository.networks,
+            scope = viewModelScope,
+            dispatcher = projectionDispatcher,
+        )
+
     internal val selectedPeerDetail: StateFlow<PeerDetailData?> =
         deriveSelectedPeerDetailFlow(
+            states = states,
             uiState = baseUiState,
             selectedPeerKey = _selectedPeerKey,
+            savedNetworks = container.networksRepository.networks,
             scope = viewModelScope,
             dispatcher = projectionDispatcher,
         )
@@ -1708,9 +1914,9 @@ class StatusViewModel(
         rateTracker.resetBaseline()
     }
 
-    /** 由 UI 周期调用：直接复用后台投影好的 [StatusUiState.rxTotal] / [StatusUiState.txTotal] 计算速率。 */
+    /** 由 UI 周期调用：直接复用后台聚合好的 [StatusTrafficSummary] 计算速率。 */
     fun tick() {
-        rateTracker.sample(baseUiState.value)
+        rateTracker.sample(trafficSummary.value)
     }
 
     /** 重试启动已勾选的网络；若无勾选网络或当前无网络连接，通过 [onError] 返回错误文案。 */
@@ -1819,6 +2025,14 @@ fun StatusScreen(
 
     val lifecycleOwner = LocalLifecycleOwner.current
 
+    LaunchedEffect(lifecycleOwner, serviceRunning, vm) {
+        if (serviceRunning) {
+            lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                vm.trafficSummary.collect {}
+            }
+        }
+    }
+
     LaunchedEffect(lifecycleOwner, serviceRunning) {
         runStatusRatePolling(
             lifecycle = lifecycleOwner.lifecycle,
@@ -1841,6 +2055,9 @@ fun StatusScreen(
         isNetworkAvailable = isNetworkAvailable,
         rxRateHistory = vm.rxRateHistory,
         txRateHistory = vm.txRateHistory,
+        trafficSummary = vm.trafficSummary,
+        peerLiveMetrics = vm.peerLiveMetrics,
+        localNodes = vm.localNodes,
         snackbarHostState = snackbarHostState,
         exitNodeSheetSnackbarHostState = exitNodeSheetSnackbarHostState,
         subnetRoutesSheetSnackbarHostState = subnetRoutesSheetSnackbarHostState,
@@ -1903,6 +2120,9 @@ internal fun StatusScreenContent(
     isNetworkAvailable: Boolean,
     rxRateHistory: StateFlow<List<Long>>,
     txRateHistory: StateFlow<List<Long>>,
+    trafficSummary: StateFlow<StatusTrafficSummary> = remember { MutableStateFlow(StatusTrafficSummary()) },
+    peerLiveMetrics: StateFlow<Map<String, PeerLiveMetrics>> = remember { MutableStateFlow(emptyMap()) },
+    localNodes: StateFlow<LocalNodeListUiModel> = remember { MutableStateFlow(LocalNodeListUiModel()) },
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     exitNodeSheetSnackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     subnetRoutesSheetSnackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
@@ -1937,6 +2157,7 @@ internal fun StatusScreenContent(
     onRetry: () -> Unit = {},
     onOpenNetworks: () -> Unit = {},
 ) {
+    LocalStatusScreenContentCompositionObserver.current?.invoke()
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
     val clipboard = LocalClipboard.current
@@ -1988,49 +2209,13 @@ internal fun StatusScreenContent(
             }
         }
 
-    var localSelectedPeerKey by remember { mutableStateOf<Pair<String, Long>?>(null) }
     val handlePeerSelect: (String, Long) -> Unit =
         remember(onSelectPeer) {
             { network, peerId ->
-                if (onSelectPeer != null) {
-                    onSelectPeer(network, peerId)
-                } else {
-                    localSelectedPeerKey = network to peerId
-                }
+                onSelectPeer?.invoke(network, peerId)
             }
         }
-    val isPeerSelectionControlled = onSelectPeer != null || onDismissPeerDetail != null
-    val effectiveSelectedPeerDetail: PeerDetailData? =
-        if (isPeerSelectionControlled || selectedPeerDetail != null) {
-            selectedPeerDetail
-        } else {
-            localSelectedPeerKey?.let { (network, peerId) ->
-                remember(
-                    uiState.running,
-                    uiState.magicDnsZones,
-                    uiState.pinnedPeers,
-                    uiState.networkPinScopes,
-                    network,
-                    peerId,
-                ) {
-                    resolvePeerDetail(
-                        running = uiState.running,
-                        network = network,
-                        peerId = peerId,
-                        magicDnsZones = uiState.magicDnsZones,
-                        pinnedPeers = uiState.pinnedPeers,
-                        networkPinScopes = uiState.networkPinScopes,
-                    )
-                }
-            }
-        }
-    if (!isPeerSelectionControlled) {
-        LaunchedEffect(localSelectedPeerKey, effectiveSelectedPeerDetail) {
-            if (localSelectedPeerKey != null && effectiveSelectedPeerDetail == null) {
-                localSelectedPeerKey = null
-            }
-        }
-    }
+    val effectiveSelectedPeerDetail: PeerDetailData? = selectedPeerDetail
 
     var showExitNodePicker by remember { mutableStateOf(false) }
     val openExitNodePicker = remember { { showExitNodePicker = true } }
@@ -2067,7 +2252,7 @@ internal fun StatusScreenContent(
             (lifecycleState != ServiceLifecycleState.Stopped && !isNetworkAvailable)
 
     Box(Modifier.fillMaxSize()) {
-        if (uiState.running.isEmpty()) {
+        if (!uiState.hasRunningNetworks) {
             val starting = uiState.isStarting || lifecycleState == ServiceLifecycleState.Starting
             val errorMessage = uiState.errorMessage
             val offlineEmpty = errorMessage == null && !starting && isOffline
@@ -2177,7 +2362,11 @@ internal fun StatusScreenContent(
 
                     item(key = "local_node", contentType = "local_node") {
                         Box(Modifier.padding(bottom = 20.dp)) {
-                            NodeInfoCard(uiState.localNodes, onCopyIp = copyIpToClipboard)
+                            NodeInfoCard(
+                                localNodes = uiState.localNodes,
+                                onCopyIp = copyIpToClipboard,
+                                localNodesFlow = localNodes,
+                            )
                         }
                     }
 
@@ -2186,8 +2375,7 @@ internal fun StatusScreenContent(
                             TrafficCard(
                                 rxRateHistory = rxRateHistory,
                                 txRateHistory = txRateHistory,
-                                rxTotal = uiState.rxTotal,
-                                txTotal = uiState.txTotal,
+                                trafficSummary = trafficSummary,
                             )
                         }
                     }
@@ -2337,7 +2525,8 @@ internal fun StatusScreenContent(
                             }
                         }
                     } else {
-                        val (pinnedPeers, unpinnedPeers) = displayedPeers.partition { it.isPinned }
+                        val pinnedPeers = uiState.pinnedPeerRows
+                        val unpinnedPeers = uiState.unpinnedPeerRows
                         if (pinnedPeers.isNotEmpty()) {
                             item(key = "peers_pinned_header", contentType = "peers_sub_header") {
                                 Row(
@@ -2360,6 +2549,7 @@ internal fun StatusScreenContent(
                             }
                             peerRowSectionItems(
                                 peers = pinnedPeers,
+                                peerLiveMetrics = peerLiveMetrics,
                                 onSelectPeer = handlePeerSelect,
                                 onCopyIp = copyIpToClipboard,
                                 onTogglePinPeer = handleTogglePinPeer,
@@ -2375,6 +2565,7 @@ internal fun StatusScreenContent(
                                 }
                                 peerRowSectionItems(
                                     peers = unpinnedPeers,
+                                    peerLiveMetrics = peerLiveMetrics,
                                     onSelectPeer = handlePeerSelect,
                                     onCopyIp = copyIpToClipboard,
                                     onTogglePinPeer = handleTogglePinPeer,
@@ -2383,6 +2574,7 @@ internal fun StatusScreenContent(
                         } else {
                             peerRowSectionItems(
                                 peers = displayedPeers,
+                                peerLiveMetrics = peerLiveMetrics,
                                 onSelectPeer = handlePeerSelect,
                                 onCopyIp = copyIpToClipboard,
                                 onTogglePinPeer = handleTogglePinPeer,
@@ -2409,11 +2601,7 @@ internal fun StatusScreenContent(
                 onTogglePin = detail.pinKey?.let { pinKey -> { onTogglePinPeer(pinKey, detail.legacyPinKey) } },
                 onCopyIp = writeIpToClipboard,
                 onDismiss = {
-                    if (onDismissPeerDetail != null) {
-                        onDismissPeerDetail()
-                    } else {
-                        localSelectedPeerKey = null
-                    }
+                    onDismissPeerDetail?.invoke()
                 },
             )
         }
@@ -2438,6 +2626,7 @@ internal fun StatusScreenContent(
                 exitNodes = uiState.exitNodes,
                 allowLanAccess = allowLanAccess,
                 pendingExitNodeNetworks = pendingExitNodeNetworks,
+                peerLiveMetrics = peerLiveMetrics,
                 snackbarHostState = exitNodeSheetSnackbarHostState,
                 onToggleAllowLanAccess = onToggleAllowLanAccess,
                 onSelect = handleSelectExitNode,
@@ -2463,6 +2652,7 @@ internal fun StatusScreenContent(
 
 private fun LazyListScope.peerRowSectionItems(
     peers: List<PeerRowUiModel>,
+    peerLiveMetrics: StateFlow<Map<String, PeerLiveMetrics>>? = null,
     onSelectPeer: (network: String, peerId: Long) -> Unit,
     onCopyIp: (String) -> Unit,
     onTogglePinPeer: (PeerRowUiModel) -> Unit,
@@ -2497,6 +2687,7 @@ private fun LazyListScope.peerRowSectionItems(
         ) {
             PeerRow(
                 peer = peer,
+                peerLiveMetrics = peerLiveMetrics,
                 onClick = onPeerClick,
                 onLongClick = onPeerLongClick,
                 onTogglePin = onPeerTogglePin,
@@ -2601,7 +2792,21 @@ private val PROTO_ORDER = listOf("TCP", "UDP", "WG", "WS", "WSS", "QUIC", "TLS")
 internal fun NodeInfoCard(
     localNodes: LocalNodeListUiModel,
     onCopyIp: (String) -> Unit,
+    localNodesFlow: StateFlow<LocalNodeListUiModel>? = null,
 ) {
+    val liveLocalNodes =
+        if (localNodesFlow != null) {
+            val collected by localNodesFlow.collectAsStateWithLifecycle()
+            collected
+        } else {
+            LocalNodeListUiModel()
+        }
+    val effectiveLocalNodes =
+        if (liveLocalNodes.items.isNotEmpty()) {
+            liveLocalNodes
+        } else {
+            localNodes
+        }
     LocalNodeInfoCardCompositionObserver.current?.invoke()
     var expanded by remember { mutableStateOf(false) }
     val chevronRotation by animateFloatAsState(
@@ -2609,7 +2814,7 @@ internal fun NodeInfoCard(
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "chevron",
     )
-    val single = localNodes.items.singleOrNull()
+    val single = effectiveLocalNodes.items.singleOrNull()
     val hostLabel = stringResource(R.string.status_hostname)
     val copyIpLabel = stringResource(R.string.common_copy_ip)
 
@@ -2698,7 +2903,7 @@ internal fun NodeInfoCard(
                 }
             } else {
                 Column(Modifier.padding(top = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    localNodes.items.forEach { node ->
+                    effectiveLocalNodes.items.forEach { node ->
                         val ip = node.virtualIpv4
                         Row(
                             Modifier
@@ -2816,11 +3021,13 @@ private fun NodeDetails(node: LocalNodeUiModel) {
 private fun TrafficCard(
     rxRateHistory: StateFlow<List<Long>>,
     txRateHistory: StateFlow<List<Long>>,
-    rxTotal: Long,
-    txTotal: Long,
+    trafficSummary: StateFlow<StatusTrafficSummary>,
 ) {
     val rxHistory by rxRateHistory.collectAsStateWithLifecycle()
     val txHistory by txRateHistory.collectAsStateWithLifecycle()
+    val summary by trafficSummary.collectAsStateWithLifecycle()
+    val rxTotal = summary.rxTotal
+    val txTotal = summary.txTotal
     val rxRate = rxHistory.lastOrNull() ?: 0
     val txRate = txHistory.lastOrNull() ?: 0
     val downLabel = stringResource(R.string.status_downlink)
@@ -2912,15 +3119,30 @@ private fun TrafficStat(
 @Composable
 internal fun PeerRow(
     peer: PeerRowUiModel,
+    peerLiveMetrics: StateFlow<Map<String, PeerLiveMetrics>>? = null,
     onClick: () -> Unit = {},
     onLongClick: () -> Unit = {},
     onTogglePin: (() -> Unit)? = null,
 ) {
+    val liveMetrics: PeerLiveMetrics? =
+        if (peerLiveMetrics != null) {
+            val metricsFlow =
+                remember(peerLiveMetrics, peer.key) {
+                    peerLiveMetrics
+                        .map { it[peer.key] }
+                        .distinctUntilChanged()
+                }
+            val initialMetrics = remember(peerLiveMetrics, peer.key) { peerLiveMetrics.value[peer.key] }
+            val collected by metricsFlow.collectAsStateWithLifecycle(initialValue = initialMetrics)
+            collected
+        } else {
+            null
+        }
     LocalPeerRowCompositionObserver.current?.invoke(peer.key)
     val statusColors = LocalStatusColors.current
     val isDirect = peer.isDirect
     val ip = peer.ip ?: "--"
-    val proto = peer.protoLabel
+    val proto = if (liveMetrics != null) liveMetrics.protoLabel else peer.protoLabel
     val connectingLabel = stringResource(R.string.status_peer_connecting)
     val latencyFmt = stringResource(R.string.status_peer_latency)
     val viewPeerLabel = stringResource(R.string.status_a11y_view_peer)
@@ -2933,7 +3155,7 @@ internal fun PeerRow(
             else -> stringResource(R.string.status_cost_relay, peer.cost)
         }
 
-    val badge = peer.latencyBadge
+    val badge = liveMetrics?.latencyBadge ?: peer.latencyBadge
     val latencyText =
         if (badge.connecting) {
             connectingLabel
@@ -4115,6 +4337,7 @@ internal fun ExitNodePickerSheet(
     onToggleRunAsExitNode: (savedNetworkId: String?, networkName: String, enable: Boolean) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     pendingExitNodeNetworks: Set<String> = emptySet(),
+    peerLiveMetrics: StateFlow<Map<String, PeerLiveMetrics>>? = null,
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
 ) {
     val statusColors = LocalStatusColors.current
@@ -4347,6 +4570,8 @@ internal fun ExitNodePickerSheet(
                             badgeText = if (candidate.isExitCapable) capableBadge else null,
                             dotColor = if (candidate.isDirect) statusColors.success else statusColors.warning,
                             trailingMeta = latencyText,
+                            peerLiveMetrics = peerLiveMetrics,
+                            liveMetricsKey = candidate.key,
                             onClick = onSelectCandidate,
                         )
                     }
@@ -4367,8 +4592,33 @@ internal fun ExitNodeOptionRow(
     dotColor: Color? = null,
     trailingMeta: String? = null,
     observationKey: String? = null,
+    peerLiveMetrics: StateFlow<Map<String, PeerLiveMetrics>>? = null,
+    liveMetricsKey: String? = null,
     onClick: () -> Unit,
 ) {
+    val liveBadge: PeerLatencyBadge? =
+        if (peerLiveMetrics != null && liveMetricsKey != null) {
+            val badgeFlow =
+                remember(peerLiveMetrics, liveMetricsKey) {
+                    peerLiveMetrics
+                        .map { it[liveMetricsKey]?.latencyBadge }
+                        .distinctUntilChanged()
+                }
+            val initialBadge = remember(peerLiveMetrics, liveMetricsKey) { peerLiveMetrics.value[liveMetricsKey]?.latencyBadge }
+            val collected by badgeFlow.collectAsStateWithLifecycle(initialValue = initialBadge)
+            collected
+        } else {
+            null
+        }
+    val effectiveTrailingMeta =
+        if (liveBadge != null) {
+            liveBadge
+                .takeIf { !it.connecting }
+                ?.latencyMs
+                ?.let { stringResource(R.string.status_peer_latency, it) }
+        } else {
+            trailingMeta
+        }
     if (observationKey != null) {
         LocalExitNodeOptionRowCompositionObserver.current?.invoke(observationKey)
     }
@@ -4450,10 +4700,10 @@ internal fun ExitNodeOptionRow(
                     modifier = Modifier.padding(top = 2.dp),
                 )
             }
-            if (trailingMeta != null) {
+            if (effectiveTrailingMeta != null) {
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    trailingMeta,
+                    effectiveTrailingMeta,
                     style =
                         MaterialTheme.typography.labelSmall.copy(
                             fontFamily = FontFamily.Monospace,
