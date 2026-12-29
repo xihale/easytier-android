@@ -1305,6 +1305,46 @@
     <string name="widget_preview_network_home_subtitle">运行中 · 10.144.0.1</string>
     <string name="widget_preview_network_office">办公实验网</string>
 
+    <!-- 安全与隐私（应用锁与防截屏） -->
+    <string name="settings_security">安全与隐私</string>
+    <string name="settings_keywords_security">security app lock biometric fingerprint face pin privacy screen protection screenshot recents quick controls tile 安全 隐私 应用锁 生物识别 指纹 面容 密码 防截屏 录屏 最近任务 快捷控制 磁贴 锁定 宽限</string>
+    <string name="settings_security_summary_off">应用锁与防截屏保护</string>
+    <string name="settings_security_summary_app_lock">已开启应用锁</string>
+    <string name="settings_security_summary_screen_protection">已开启防截屏保护</string>
+    <string name="settings_security_summary_both">应用锁 · 防截屏保护</string>
+    <string name="security_section_app_lock">应用锁</string>
+    <string name="security_section_screen_privacy">屏幕隐私</string>
+    <string name="security_app_lock_title">应用锁</string>
+    <string name="security_app_lock_subtitle">打开 EasyTier 时需要指纹、面容或设备锁屏密码</string>
+    <string name="security_auto_lock_title">自动锁定延迟</string>
+    <string name="security_auto_lock_dialog_title">自动锁定延迟</string>
+    <string name="security_auto_lock_immediate">切到后台立即锁定</string>
+    <string name="security_auto_lock_30s">切到后台 30 秒后</string>
+    <string name="security_auto_lock_60s">切到后台 60 秒后</string>
+    <string name="security_auto_lock_5m">切到后台 5 分钟后</string>
+    <string name="security_auto_lock_option_immediate">立即</string>
+    <string name="security_auto_lock_option_30s">30 秒</string>
+    <string name="security_auto_lock_option_60s">60 秒（默认）</string>
+    <string name="security_auto_lock_option_5m">5 分钟</string>
+    <string name="security_lock_quick_controls_title">锁定快捷控制</string>
+    <string name="security_lock_quick_controls_subtitle">切换 VPN 或自动隧道快捷磁贴前需先解锁应用</string>
+    <string name="security_screen_protection_title">防截屏保护</string>
+    <string name="security_screen_protection_subtitle">在最近任务中隐藏预览，并在所有界面禁止截屏与录屏</string>
+    <string name="security_footer_note">使用您的 Android 系统锁屏凭据。在宽限时间内短暂切换至 VPN 授权框或文件选择器不会重复触发解锁。</string>
+    <string name="security_device_lock_required_title">请先设置系统锁屏</string>
+    <string name="security_device_lock_required_message">请先在系统设置中配置 PIN、图案、密码或生物识别锁屏，再开启应用锁</string>
+    <string name="security_device_lock_required_action">去设置</string>
+    <string name="security_device_lock_open_settings_failed">无法打开系统安全设置</string>
+    <string name="security_auth_enable_title">启用应用锁</string>
+    <string name="security_auth_enable_subtitle">验证身份以开启 EasyTier 应用锁</string>
+    <string name="security_auth_disable_title">关闭应用锁</string>
+    <string name="security_auth_disable_subtitle">验证身份以关闭 EasyTier 应用锁</string>
+    <string name="app_lock_gate_title">EasyTier 已锁定</string>
+    <string name="app_lock_gate_subtitle">验证身份以查看网络配置、节点拓扑与诊断日志</string>
+    <string name="app_lock_gate_unlock_button">解锁</string>
+    <string name="app_lock_gate_prompt_title">解锁 EasyTier</string>
+    <string name="app_lock_gate_prompt_subtitle">使用指纹、面容或设备锁屏密码继续</string>
+    <string name="security_quick_control_locked_toast">EasyTier 已锁定，请先解锁后再使用快捷磁贴</string>
     <!-- 加密完整备份与恢复 -->
     <string name="settings_backup_restore">备份与恢复</string>
     <string name="settings_backup_restore_subtitle">加密归档所有网络配置与应用偏好（.etbackup）</string>

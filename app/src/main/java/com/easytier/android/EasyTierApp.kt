@@ -8,6 +8,7 @@ import android.util.Log
 import com.easytier.android.core.backup.BackupRestoreManager
 import com.easytier.android.core.diagnostics.DiagnosticLogStore
 import com.easytier.android.core.engine.EasyTierEngine
+import com.easytier.android.core.security.AppLockManager
 import com.easytier.android.core.vpn.AutomationIntentHandler
 import com.easytier.android.core.vpn.VpnController
 import com.easytier.android.data.model.SavedNetwork
@@ -103,6 +104,15 @@ class AppContainer(
     private val apkUpdaterLazy = lazy { ApkUpdater(appContext, containerScope) }
     val apkUpdater: ApkUpdater by apkUpdaterLazy
 
+    private val appLockManagerLazy =
+        lazy {
+            AppLockManager(
+                appContext = appContext,
+                settingsRepository = settingsRepository,
+                scope = containerScope,
+            )
+        }
+    val appLockManager: AppLockManager by appLockManagerLazy
     private val backupRestoreManagerLazy =
         lazy {
             BackupRestoreManager(
@@ -138,6 +148,9 @@ class AppContainer(
 
     internal val isApkUpdaterInitialized: Boolean
         get() = apkUpdaterLazy.isInitialized()
+
+    internal val isAppLockManagerInitialized: Boolean
+        get() = appLockManagerLazy.isInitialized()
 
     internal val isSecretRedactionCollectorStarted: Boolean
         get() = secretRedactionStarted.get()
@@ -336,6 +349,9 @@ class EasyTierApp : Application() {
                     if (startedActivityCount.getAndIncrement() == 0) {
                         container.engine.setForeground(true)
                         container.vpnController.onAppForeground()
+                        if (activity is MainActivity || container.isAppLockManagerInitialized) {
+                            container.appLockManager.onAppForeground()
+                        }
                     }
                     if (activity is MainActivity) {
                         triggerLauncherIconSyncOnce()
@@ -349,6 +365,9 @@ class EasyTierApp : Application() {
                         cancelPendingAutoUpdateCheck()
                         if (containerLazy.isInitialized() && container.isEngineInitialized) {
                             container.engine.setForeground(false)
+                        }
+                        if (containerLazy.isInitialized() && container.isAppLockManagerInitialized) {
+                            container.appLockManager.onAppBackground()
                         }
                     }
                 }

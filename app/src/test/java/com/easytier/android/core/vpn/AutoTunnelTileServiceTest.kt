@@ -349,6 +349,48 @@ class AutoTunnelTileServiceTest {
             assertFalse(removed.autoTunnelTileAdded)
         }
 
+    @Test
+    fun `click is blocked and opens MainActivity when lockQuickControls is enabled and app is locked`() =
+        runBlocking {
+            val km = app.getSystemService(android.app.KeyguardManager::class.java)
+            shadowOf(km).setIsDeviceSecure(true)
+            val repo = app.container.settingsRepository
+            app.container.networksRepository.save(enabledNetwork)
+            withTimeout(5_000) {
+                app.container.networksRepository.networks
+                    .first { list -> list.any { it.enabled } }
+            }
+            try {
+                repo.setAppLockEnabled(true)
+                repo.setLockQuickControls(true)
+                withTimeout(5_000) {
+                    repo.settings.first { it.appLockEnabled && it.lockQuickControls }
+                }
+                app.container.appLockManager.lockNow()
+
+                shadowTileService.setLocked(false)
+                service.onClick()
+
+                awaitCondition {
+                    ShadowLooper.idleMainLooper()
+                    shadowTileService.startActivityAndCollapseCalls == 1 &&
+                        ShadowToast.getTextOfLatestToast() != null
+                }
+                assertFalse(repo.settings.first().autoTunnelEnabled)
+                assertEquals(
+                    app.getString(R.string.security_quick_control_locked_toast),
+                    ShadowToast.getTextOfLatestToast(),
+                )
+            } finally {
+                app.container.appLockManager.onAppLockDisabled()
+                repo.setLockQuickControls(false)
+                repo.setAppLockEnabled(false)
+                withTimeout(5_000) {
+                    repo.settings.first { !it.appLockEnabled && !it.lockQuickControls }
+                }
+            }
+        }
+
     private suspend fun awaitCondition(
         timeoutMs: Long = 5_000L,
         condition: () -> Boolean,

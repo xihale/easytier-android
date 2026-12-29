@@ -1339,6 +1339,46 @@
     <string name="widget_preview_network_home_subtitle">Running · 10.144.0.1</string>
     <string name="widget_preview_network_office">Office Lab</string>
 
+    <!-- Security & Privacy (App lock & Screen protection) -->
+    <string name="settings_security">Security</string>
+    <string name="settings_keywords_security">security app lock biometric fingerprint face pin privacy screen protection screenshot recents quick controls tile grace timer timeout</string>
+    <string name="settings_security_summary_off">App lock and screen protection</string>
+    <string name="settings_security_summary_app_lock">App lock enabled</string>
+    <string name="settings_security_summary_screen_protection">Screen protection enabled</string>
+    <string name="settings_security_summary_both">App lock · Screen protection</string>
+    <string name="security_section_app_lock">App lock</string>
+    <string name="security_section_screen_privacy">Screen privacy</string>
+    <string name="security_app_lock_title">App lock</string>
+    <string name="security_app_lock_subtitle">Require fingerprint, face, or device PIN to open EasyTier</string>
+    <string name="security_auto_lock_title">Auto-lock after</string>
+    <string name="security_auto_lock_dialog_title">Auto-lock after</string>
+    <string name="security_auto_lock_immediate">Immediately in background</string>
+    <string name="security_auto_lock_30s">30 seconds in background</string>
+    <string name="security_auto_lock_60s">60 seconds in background</string>
+    <string name="security_auto_lock_5m">5 minutes in background</string>
+    <string name="security_auto_lock_option_immediate">Immediate</string>
+    <string name="security_auto_lock_option_30s">30 seconds</string>
+    <string name="security_auto_lock_option_60s">60 seconds (default)</string>
+    <string name="security_auto_lock_option_5m">5 minutes</string>
+    <string name="security_lock_quick_controls_title">Lock quick controls</string>
+    <string name="security_lock_quick_controls_subtitle">Require unlock before toggling VPN or Auto-Tunnel tiles</string>
+    <string name="security_screen_protection_title">Screen protection</string>
+    <string name="security_screen_protection_subtitle">Hide EasyTier in Recents and block screenshots across all screens</string>
+    <string name="security_footer_note">Uses your Android screen lock. Brief switches to VPN permission or file pickers stay unlocked during the grace timer.</string>
+    <string name="security_device_lock_required_title">Set a device screen lock first</string>
+    <string name="security_device_lock_required_message">Configure a PIN, pattern, password, or biometric lock in Android Settings before enabling App lock</string>
+    <string name="security_device_lock_required_action">Settings</string>
+    <string name="security_device_lock_open_settings_failed">Couldn\'t open Android security settings</string>
+    <string name="security_auth_enable_title">Enable App lock</string>
+    <string name="security_auth_enable_subtitle">Verify your identity to enable EasyTier App lock</string>
+    <string name="security_auth_disable_title">Disable App lock</string>
+    <string name="security_auth_disable_subtitle">Verify your identity to disable EasyTier App lock</string>
+    <string name="app_lock_gate_title">EasyTier is locked</string>
+    <string name="app_lock_gate_subtitle">Verify your identity to view networks, peers, and diagnostic logs</string>
+    <string name="app_lock_gate_unlock_button">Unlock</string>
+    <string name="app_lock_gate_prompt_title">Unlock EasyTier</string>
+    <string name="app_lock_gate_prompt_subtitle">Use fingerprint, face, or device screen lock to continue</string>
+    <string name="security_quick_control_locked_toast">EasyTier is locked. Unlock the app to use quick controls.</string>
     <!-- Encrypted full-app backup & restore -->
     <string name="settings_backup_restore">Backup &amp; restore</string>
     <string name="settings_backup_restore_subtitle">Encrypted full-app archive for networks and preferences (.etbackup)</string>

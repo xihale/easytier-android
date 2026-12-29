@@ -316,6 +316,22 @@ class SettingsViewModel internal constructor(
         }
     }
 
+    fun setAppLockEnabled(enabled: Boolean) {
+        val container = runCatching { EasyTierApp.get().container }.getOrNull()
+        if (enabled) {
+            container?.appLockManager?.onAppLockEnabledInSession()
+        } else {
+            container?.appLockManager?.onAppLockDisabled()
+        }
+        launchIO { repo.setAppLockEnabled(enabled) }
+    }
+
+    fun setAppLockTimeoutSec(seconds: Int) = launchIO { repo.setAppLockTimeoutSec(seconds) }
+
+    fun setLockQuickControls(enabled: Boolean) = launchIO { repo.setLockQuickControls(enabled) }
+
+    fun setScreenProtectionEnabled(enabled: Boolean) = launchIO { repo.setScreenProtectionEnabled(enabled) }
+
     fun setIdleSleepMinutes(minutes: Int) = launchIO { repo.setIdleSleepMinutes(minutes) }
 
     fun setSleepScheduleEnabled(enabled: Boolean) = launchIO { repo.setSleepScheduleEnabled(enabled) }
@@ -502,6 +518,7 @@ internal enum class AppSettingId {
     AutoStart,
     ExternalAutomation,
     Sleep,
+    Security,
     Permissions,
     QuickSettingsTile,
     Theme,
@@ -624,6 +641,12 @@ internal val APP_SETTINGS_META =
             AppSettingSection.General,
             R.string.settings_sleep_entry,
             R.string.settings_keywords_sleep,
+        ),
+        AppSettingMeta(
+            AppSettingId.Security,
+            AppSettingSection.General,
+            R.string.settings_security,
+            R.string.settings_keywords_security,
         ),
         AppSettingMeta(
             AppSettingId.Permissions,
@@ -853,6 +876,7 @@ fun SettingsScreen(
     onOpenClashHelp: () -> Unit = {},
     onOpenAutomation: () -> Unit = {},
     onOpenSleep: () -> Unit = {},
+    onOpenSecurity: () -> Unit = {},
     onOpenTomlIo: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
     vm: SettingsViewModel = viewModel(),
@@ -864,6 +888,7 @@ fun SettingsScreen(
         onOpenClashHelp = onOpenClashHelp,
         onOpenAutomation = onOpenAutomation,
         onOpenSleep = onOpenSleep,
+        onOpenSecurity = onOpenSecurity,
         onOpenTomlIo = onOpenTomlIo,
         onOpenLogs = onOpenLogs,
         vm = vm,
@@ -880,6 +905,7 @@ internal fun SettingsScreen(
     onOpenClashHelp: () -> Unit = {},
     onOpenAutomation: () -> Unit = {},
     onOpenSleep: () -> Unit = {},
+    onOpenSecurity: () -> Unit = {},
     onOpenTomlIo: () -> Unit = {},
     onOpenLogs: () -> Unit = {},
     vm: SettingsViewModel = viewModel(),
@@ -1211,6 +1237,15 @@ internal fun SettingsScreen(
                 }
             }
         }
+    val securitySubtitle =
+        stringResource(
+            when {
+                s.appLockEnabled && s.screenProtectionEnabled -> R.string.settings_security_summary_both
+                s.appLockEnabled -> R.string.settings_security_summary_app_lock
+                s.screenProtectionEnabled -> R.string.settings_security_summary_screen_protection
+                else -> R.string.settings_security_summary_off
+            },
+        )
     val permissionsSubtitle =
         permissionsStatus?.let { status ->
             stringResource(
@@ -1251,6 +1286,7 @@ internal fun SettingsScreen(
             bootSubtitle,
             automationSubtitle,
             sleepEntrySubtitle,
+            securitySubtitle,
             permissionsSubtitle,
             quickTileSubtitle,
             showQuickTilePrompt,
@@ -1280,6 +1316,7 @@ internal fun SettingsScreen(
                             AppSettingId.AutoStart to bootSubtitle,
                             AppSettingId.ExternalAutomation to automationSubtitle,
                             AppSettingId.Sleep to sleepEntrySubtitle,
+                            AppSettingId.Security to securitySubtitle,
                             AppSettingId.Permissions to permissionsSubtitle.orEmpty(),
                             AppSettingId.QuickSettingsTile to quickTileSubtitle,
                             AppSettingId.Theme to themeLabel,
@@ -1500,6 +1537,16 @@ internal fun SettingsScreen(
                     )
                 }
 
+                AppSettingId.Security -> {
+                    SettingRow(
+                        title = stringResource(R.string.settings_security),
+                        subtitle = securitySubtitle,
+                        icon = AppIcons.Lock,
+                        onClick = onOpenSecurity,
+                        trailing = { Chevron() },
+                    )
+                }
+
                 AppSettingId.Permissions -> {
                     SettingRow(
                         title = stringResource(R.string.settings_permissions),
@@ -1698,6 +1745,7 @@ internal fun SettingsScreen(
                         RenderSettingRow(AppSettingId.AutoStart)
                         RenderSettingRow(AppSettingId.ExternalAutomation)
                         RenderSettingRow(AppSettingId.Sleep)
+                        RenderSettingRow(AppSettingId.Security)
                         RenderSettingRow(AppSettingId.Permissions)
                         AnimatedVisibility(
                             visible = showQuickTilePrompt,

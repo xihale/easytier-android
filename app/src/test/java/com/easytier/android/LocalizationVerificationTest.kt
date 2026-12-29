@@ -393,6 +393,22 @@ class LocalizationVerificationTest {
                 .any { it.id == AppSettingId.Sleep },
         )
         assertTrue(
+            filterAppSettings("app lock", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.Security },
+        )
+        assertTrue(
+            filterAppSettings("screenshot", enableSocks5 = true, staticHaystacks = enHaystacks)
+                .any { it.id == AppSettingId.Security },
+        )
+        assertTrue(
+            filterAppSettings("应用锁", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.Security },
+        )
+        assertTrue(
+            filterAppSettings("防截屏", enableSocks5 = true, staticHaystacks = zhHaystacks)
+                .any { it.id == AppSettingId.Security },
+        )
+        assertTrue(
             filterAppSettings("notification", enableSocks5 = true, staticHaystacks = enHaystacks)
                 .any { it.id == AppSettingId.Permissions },
         )
