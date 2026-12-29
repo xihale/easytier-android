@@ -65,6 +65,8 @@ data class BackupNetworkEntry(
     @SerialName("last_used_at") val lastUsedAt: Long = 0L,
     @SerialName("split_tunnel_override") val splitTunnelOverride: SplitTunnelOverride? = null,
     @SerialName("last_used_exit_node") val lastUsedExitNode: String? = null,
+    @SerialName("is_pinned") val isPinned: Boolean = false,
+    @SerialName("sort_order") val sortOrder: Int = Int.MAX_VALUE,
 ) {
     fun toRestoredSavedNetwork(idProvider: () -> String = { UUID.randomUUID().toString() }): SavedNetwork {
         val freshId = idProvider()
@@ -78,6 +80,8 @@ data class BackupNetworkEntry(
             lastUsedAt = lastUsedAt.coerceAtLeast(0L),
             splitTunnelOverride = splitTunnelOverride?.normalized(),
             lastUsedExitNode = lastUsedExitNode?.trim()?.takeIf { it.isNotEmpty() },
+            isPinned = isPinned,
+            sortOrder = sortOrder,
         )
     }
 
@@ -91,6 +95,8 @@ data class BackupNetworkEntry(
                 lastUsedAt = network.lastUsedAt,
                 splitTunnelOverride = network.splitTunnelOverride?.normalized(),
                 lastUsedExitNode = network.lastUsedExitNode?.trim()?.takeIf { it.isNotEmpty() },
+                isPinned = network.isPinned,
+                sortOrder = network.sortOrder,
             )
     }
 }
@@ -117,6 +123,7 @@ data class PortableAppSettings(
     @SerialName("allow_automation_intents") val allowAutomationIntents: Boolean = false,
     @SerialName("auto_tunnel_enabled") val autoTunnelEnabled: Boolean = false,
     @SerialName("trusted_wifi_ssids") val trustedWifiSsids: Set<String> = emptySet(),
+    @SerialName("auto_tunnel_use_wildcards") val autoTunnelUseWildcards: Boolean = false,
     @SerialName("auto_tunnel_on_untrusted_wifi") val autoTunnelOnUntrustedWifi: Boolean = true,
     @SerialName("auto_tunnel_on_mobile_data") val autoTunnelOnMobileData: Boolean = true,
     @SerialName("auto_tunnel_on_ethernet") val autoTunnelOnEthernet: Boolean = false,
@@ -182,6 +189,7 @@ data class PortableAppSettings(
                 allowAutomationIntents = settings.allowAutomationIntents,
                 autoTunnelEnabled = settings.autoTunnelEnabled,
                 trustedWifiSsids = settings.trustedWifiSsids,
+                autoTunnelUseWildcards = settings.autoTunnelUseWildcards,
                 autoTunnelOnUntrustedWifi = settings.autoTunnelOnUntrustedWifi,
                 autoTunnelOnMobileData = settings.autoTunnelOnMobileData,
                 autoTunnelOnEthernet = settings.autoTunnelOnEthernet,

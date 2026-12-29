@@ -63,6 +63,7 @@ enum class NetworkSortMode(
     Name("name"),
     ActiveFirst("active_first"),
     RecentlyUsed("recently_used"),
+    Custom("custom"),
     ;
 
     companion object {
@@ -88,6 +89,7 @@ data class AppSettings(
     // 自动隧道（按受信任 Wi-Fi SSID / 蜂窝 / 以太网自动启停）
     val autoTunnelEnabled: Boolean = false,
     val trustedWifiSsids: Set<String> = emptySet(),
+    val autoTunnelUseWildcards: Boolean = false,
     val autoTunnelOnUntrustedWifi: Boolean = true,
     val autoTunnelOnMobileData: Boolean = true,
     val autoTunnelOnEthernet: Boolean = false,
@@ -181,6 +183,7 @@ class SettingsRepository(
         val QUICK_TILE_ADDED = booleanPreferencesKey("quick_tile_added")
         val AUTO_TUNNEL_ENABLED = booleanPreferencesKey("auto_tunnel_enabled")
         val TRUSTED_WIFI_SSIDS = stringSetPreferencesKey("trusted_wifi_ssids")
+        val AUTO_TUNNEL_USE_WILDCARDS = booleanPreferencesKey("auto_tunnel_use_wildcards")
         val AUTO_TUNNEL_UNTRUSTED_WIFI = booleanPreferencesKey("auto_tunnel_untrusted_wifi")
         val AUTO_TUNNEL_MOBILE_DATA = booleanPreferencesKey("auto_tunnel_mobile_data")
         val AUTO_TUNNEL_ETHERNET = booleanPreferencesKey("auto_tunnel_ethernet")
@@ -265,6 +268,7 @@ class SettingsRepository(
                                 .orEmpty()
                                 .mapNotNull(::normalizeWifiSsid)
                                 .toSet(),
+                        autoTunnelUseWildcards = p[Keys.AUTO_TUNNEL_USE_WILDCARDS] ?: false,
                         autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
                         autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
                         autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
@@ -360,6 +364,7 @@ class SettingsRepository(
             prefs[Keys.ALLOW_AUTOMATION_INTENTS] = normalized.allowAutomationIntents
             prefs[Keys.AUTO_TUNNEL_ENABLED] = normalized.autoTunnelEnabled
             prefs[Keys.TRUSTED_WIFI_SSIDS] = normalized.trustedWifiSsids
+            prefs[Keys.AUTO_TUNNEL_USE_WILDCARDS] = normalized.autoTunnelUseWildcards
             prefs[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] = normalized.autoTunnelOnUntrustedWifi
             prefs[Keys.AUTO_TUNNEL_MOBILE_DATA] = normalized.autoTunnelOnMobileData
             prefs[Keys.AUTO_TUNNEL_ETHERNET] = normalized.autoTunnelOnEthernet
@@ -412,6 +417,7 @@ class SettingsRepository(
                     .orEmpty()
                     .mapNotNull(::normalizeWifiSsid)
                     .toSet(),
+            autoTunnelUseWildcards = p[Keys.AUTO_TUNNEL_USE_WILDCARDS] ?: false,
             autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
             autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
             autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
@@ -578,6 +584,10 @@ class SettingsRepository(
             current.remove(normalized)
             prefs[Keys.TRUSTED_WIFI_SSIDS] = current
         }
+    }
+
+    suspend fun setAutoTunnelUseWildcards(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_USE_WILDCARDS] = enabled }
     }
 
     suspend fun setAutoTunnelOnUntrustedWifi(enabled: Boolean) {

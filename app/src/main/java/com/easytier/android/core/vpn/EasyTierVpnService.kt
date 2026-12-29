@@ -1,6 +1,7 @@
 package com.easytier.android.core.vpn
 
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -13,6 +14,7 @@ import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.annotation.StringRes
 import com.easytier.android.EasyTierApp
+import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
 import com.easytier.android.core.clash.ParsedCidr
@@ -32,7 +34,27 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Android 系统「始终开启 VPN」与「阻止无 VPN 连接（锁死）」的实时状态快照。
+ *
+ * 注意：Android 仅在 API 29+ 且 [EasyTierVpnService] 处于活跃实例状态时提供
+ * `VpnService.isAlwaysOn()` 与 `VpnService.isLockdownEnabled()`，因此 API < 29
+ * 或服务未运行时必须区分回退状态，绝不能误报为「已关闭」。
+ */
+sealed interface AlwaysOnVpnStatus {
+    data object UnsupportedApi : AlwaysOnVpnStatus
+
+    data object ServiceInactive : AlwaysOnVpnStatus
+
+    data class Live(
+        val isAlwaysOn: Boolean,
+        val isLockdownEnabled: Boolean,
+    ) : AlwaysOnVpnStatus
+}
 
 /**
  * EasyTier VPN 前台服务。
@@ -74,6 +96,7 @@ class EasyTierVpnService : VpnService() {
 
     override fun onCreate() {
         super.onCreate()
+        activeServiceRef.set(WeakReference(this))
         createNotificationChannel(
             channelId = CHANNEL_ID,
             nameRes = R.string.vpn_channel_name,
@@ -471,6 +494,7 @@ class EasyTierVpnService : VpnService() {
         val builder =
             Builder()
                 .setSession("EasyTier")
+                .setConfigureIntent(createConfigureIntent(this))
                 .setBlocking(false)
                 .setMtu(spec.mtu)
                 .addAddress(ip, prefix)
@@ -900,6 +924,10 @@ class EasyTierVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        val current = activeServiceRef.get()
+        if (current?.get() === this) {
+            activeServiceRef.compareAndSet(current, null)
+        }
         startGate.clearPendingStart()
         stopped = true
         scope.cancel()
@@ -909,6 +937,22 @@ class EasyTierVpnService : VpnService() {
         }
         super.onDestroy()
     }
+
+    internal fun readLiveAlwaysOnStatus(
+        sdkInt: Int = Build.VERSION.SDK_INT,
+        readFlags: () -> Pair<Boolean, Boolean> = {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                isAlwaysOn to isLockdownEnabled
+            } else {
+                false to false
+            }
+        },
+    ): AlwaysOnVpnStatus =
+        resolveAlwaysOnVpnStatus(
+            sdkInt = sdkInt,
+            isServiceActive = !stopped,
+            readFlags = readFlags,
+        )
 
     // --- 通知 ---
 
@@ -967,9 +1011,43 @@ class EasyTierVpnService : VpnService() {
         const val ACTION_RECONNECT = "com.easytier.android.RECONNECT_VPN"
         const val ACTION_UPDATE_NOTIFICATION = "com.easytier.android.UPDATE_VPN_NOTIFICATION"
         private const val RECOVER_ALARM_REQUEST_CODE = 1001
+        private const val CONFIGURE_INTENT_REQUEST_CODE = 0
 
         private val startGate = ForegroundStartGate()
         private val defaultTeardownExecutor: Executor = Dispatchers.IO.limitedParallelism(1).asExecutor()
+        private val activeServiceRef = AtomicReference<WeakReference<EasyTierVpnService>?>(null)
+
+        internal fun createConfigureIntent(context: Context): PendingIntent =
+            PendingIntent.getActivity(
+                context,
+                CONFIGURE_INTENT_REQUEST_CODE,
+                Intent(context, MainActivity::class.java),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+
+        internal fun resolveAlwaysOnVpnStatus(
+            sdkInt: Int,
+            isServiceActive: Boolean,
+            readFlags: () -> Pair<Boolean, Boolean>,
+        ): AlwaysOnVpnStatus {
+            if (sdkInt < Build.VERSION_CODES.Q) return AlwaysOnVpnStatus.UnsupportedApi
+            if (!isServiceActive) return AlwaysOnVpnStatus.ServiceInactive
+            return runCatching {
+                val (alwaysOn, lockdown) = readFlags()
+                AlwaysOnVpnStatus.Live(
+                    isAlwaysOn = alwaysOn,
+                    isLockdownEnabled = lockdown,
+                )
+            }.getOrElse {
+                AlwaysOnVpnStatus.ServiceInactive
+            }
+        }
+
+        fun queryAlwaysOnStatus(sdkInt: Int = Build.VERSION.SDK_INT): AlwaysOnVpnStatus {
+            if (sdkInt < Build.VERSION_CODES.Q) return AlwaysOnVpnStatus.UnsupportedApi
+            val service = activeServiceRef.get()?.get() ?: return AlwaysOnVpnStatus.ServiceInactive
+            return service.readLiveAlwaysOnStatus(sdkInt = sdkInt)
+        }
 
         internal enum class VpnSetupFailureReason {
             PERMISSION_OR_CONFLICT,

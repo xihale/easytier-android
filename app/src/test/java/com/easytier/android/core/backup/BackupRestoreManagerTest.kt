@@ -69,6 +69,7 @@ class BackupRestoreManagerTest {
                     allowAutomationIntents = n.allowAutomationIntents,
                     autoTunnelEnabled = n.autoTunnelEnabled,
                     trustedWifiSsids = n.trustedWifiSsids,
+                    autoTunnelUseWildcards = n.autoTunnelUseWildcards,
                     autoTunnelOnUntrustedWifi = n.autoTunnelOnUntrustedWifi,
                     autoTunnelOnMobileData = n.autoTunnelOnMobileData,
                     autoTunnelOnEthernet = n.autoTunnelOnEthernet,
@@ -120,11 +121,15 @@ class BackupRestoreManagerTest {
                             networkSecret = "top-secret-key",
                         ),
                     enabled = true,
+                    isPinned = true,
+                    sortOrder = 2,
                 )
             val sourceSettings =
                 AppSettings(
                     themeMode = "dark",
+                    networksSortMode = NetworkSortMode.Custom,
                     trustedWifiSsids = setOf("HomeWiFi", "StudioWiFi"),
+                    autoTunnelUseWildcards = true,
                     splitTunnelMode = SplitTunnelMode.Exclude,
                     splitTunnelApps = setOf("com.app.one", "com.app.two"),
                     dnsServers = listOf("tls://9.9.9.9"),
@@ -200,10 +205,14 @@ class BackupRestoreManagerTest {
             assertNotEquals("orig-id-1", restoredNet.id)
             assertEquals("top-secret-key", restoredNet.config.networkSecret)
             assertTrue(restoredNet.enabled)
+            assertTrue(restoredNet.isPinned)
+            assertEquals(2, restoredNet.sortOrder)
 
             // Verify portable settings restored
             assertEquals("dark", targetSettings.settings.themeMode)
+            assertEquals(NetworkSortMode.Custom, targetSettings.settings.networksSortMode)
             assertEquals(setOf("HomeWiFi", "StudioWiFi"), targetSettings.settings.trustedWifiSsids)
+            assertTrue(targetSettings.settings.autoTunnelUseWildcards)
             assertEquals(setOf("com.app.one", "com.app.two"), targetSettings.settings.splitTunnelApps)
             assertEquals(listOf("tls://9.9.9.9"), targetSettings.settings.dnsServers)
             assertEquals(listOf("10.144.0.5 home.lan"), targetSettings.settings.customHosts)
