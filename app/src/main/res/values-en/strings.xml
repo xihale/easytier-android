@@ -874,6 +874,8 @@
     <string name="vpn_alert_reason_engine_attach_failed">Could not connect the VPN interface to the EasyTier engine. Tap to retry, or check Diagnostic logs for details.</string>
     <string name="vpn_alert_reason_unknown">An unexpected error stopped VPN setup. Tap to retry, or check Diagnostic logs for details.</string>
     <string name="vpn_alert_unknown">Unknown reason</string>
+    <string name="vpn_revoked_alert_title">EasyTier VPN disconnected</string>
+    <string name="vpn_revoked_alert_text">Android or another VPN app revoked EasyTier VPN permission. Tap to authorize and reconnect.</string>
     <string name="vpn_post_update_permission_title">VPN permission required after update</string>
     <string name="vpn_post_update_permission_text">EasyTier could not resume VPN after updating. Tap to grant permission and reconnect.</string>
     <string name="vpn_post_update_recovery_failed_text">EasyTier could not restore VPN after updating. Tap to retry, or check Diagnostic logs for details.</string>
