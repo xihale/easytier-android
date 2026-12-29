@@ -163,6 +163,7 @@ run_case() {
       HOME="$HOME" \
       GITHUB_API_URL="$BASE_URL" \
       JNI_PATCHES_DIR="$FIXTURE_PATCHES" \
+      JNI_SCRIPTS_DIR="$REPO_ROOT/.github/scripts" \
       "$@" \
       bash "$EXTRACTED_SCRIPT"
   )
@@ -564,5 +565,49 @@ if grep -q '^::warning::' "$TMP_ROOT/c12.log"; then
   exit 1
 fi
 echo "PASS [allow_patch_drift_matching]: ALLOW_PATCH_DRIFT=true emitted no warning when patches_sha256 matched"
+
+# Case 13: Explicit REQUIRED_JNI_SYMBOLS override validates custom symbols
+cat > "$CONFIG_FILE" <<JSON
+{
+  "routes": {
+    "/repos/xihale/easytier-android/releases/tags/jni-pinned-test": {
+      "status": 200,
+      "body": {
+        "tag_name": "jni-pinned-test",
+        "assets": [
+          {
+            "name": "libeasytier_android_jni-arm64-v8a.so",
+            "browser_download_url": "$BASE_URL/download/missing_sym.so"
+          }
+        ]
+      }
+    },
+    "/download/missing_sym.so": {
+      "status": 200,
+      "content_type": "application/octet-stream",
+      "body_file": "$MISSING_SYM_SO_FILE"
+    }
+  }
+}
+JSON
+
+run_case "required_symbols_override" REPO="xihale/easytier-android" UPSTREAM_REPO="xihale/easytier-android" JNI_LOCKFILE="$LOCK_MISSING_SYM" REQUIRED_JNI_SYMBOLS="Java_com_easytier_jni_EasyTierJNI_getLastError" >"$TMP_ROOT/c13.log" 2>&1
+OUT_SO="$TMP_ROOT/case_required_symbols_override/app/src/main/jniLibs/arm64-v8a/libeasytier_android_jni.so"
+if [ ! -f "$OUT_SO" ] || ! cmp -s "$OUT_SO" "$MISSING_SYM_SO_FILE"; then
+  echo "FAIL [required_symbols_override]: expected verified .so when custom required symbol is present"
+  cat "$TMP_ROOT/c13.log"
+  exit 1
+fi
+echo "PASS [required_symbols_override]: explicit REQUIRED_JNI_SYMBOLS override validated custom symbol"
+
+# Case 14: Empty REQUIRED_JNI_SYMBOLS skips symbol checks while still verifying sha256 and patches_sha256
+run_case "required_symbols_empty_skip" REPO="xihale/easytier-android" UPSTREAM_REPO="xihale/easytier-android" JNI_LOCKFILE="$LOCK_MISSING_SYM" REQUIRED_JNI_SYMBOLS="" >"$TMP_ROOT/c14.log" 2>&1
+OUT_SO="$TMP_ROOT/case_required_symbols_empty_skip/app/src/main/jniLibs/arm64-v8a/libeasytier_android_jni.so"
+if [ ! -f "$OUT_SO" ] || ! cmp -s "$OUT_SO" "$MISSING_SYM_SO_FILE"; then
+  echo "FAIL [required_symbols_empty_skip]: expected empty REQUIRED_JNI_SYMBOLS to skip symbol verification"
+  cat "$TMP_ROOT/c14.log"
+  exit 1
+fi
+echo "PASS [required_symbols_empty_skip]: empty REQUIRED_JNI_SYMBOLS skipped symbol verification"
 
 echo "ALL fetch-jni VERIFICATION CHECKS PASSED"
