@@ -16,13 +16,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
@@ -859,5 +864,308 @@ class EditorValidationComposeTest {
         config = config.copy(routes = emptyList())
         composeRule.waitForIdle()
         composeRule.onNodeWithText(manualRoutesNotice).assertDoesNotExist()
+    }
+
+    @Test
+    fun `NetworkEditorScreen failed save switches to AdvancedTab, auto-scrolls to bottom RecvBpsLimitField, and shows tab error badge`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "bps-autoscroll",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    instanceRecvBpsLimit = -5L,
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworkEditorScreen(
+                    container = app.container,
+                    networkId = saved.id,
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithTag(EDITOR_SAVE_BUTTON_TAG).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Starts on Basic tab (0)
+        composeRule.onNodeWithTag(editorTabTag(0)).assertIsSelected()
+
+        // Tap Save: should switch to Advanced tab (1), auto-scroll to RecvBpsLimitField, and show badge
+        composeRule.onNodeWithTag(EDITOR_SAVE_BUTTON_TAG).performClick()
+        val bpsRangeErr = app.getString(R.string.number_err_range, "0", Long.MAX_VALUE.toString())
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText(bpsRangeErr).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(editorTabTag(1)).assertIsSelected()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(1), useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(0), useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(2), useUnmergedTree = true).assertDoesNotExist()
+        // Without calling performScrollTo(), the bottom field and its error must already be visible in the viewport
+        composeRule.onNodeWithText(bpsRangeErr).assertIsDisplayed()
+    }
+
+    @Test
+    fun `NetworkEditorScreen failed save auto-scrolls to lower PortForwardTab row`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "pf-autoscroll",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    portForwards =
+                        listOf(
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8001, dstIp = "10.0.0.1", dstPort = 81),
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8002, dstIp = "10.0.0.2", dstPort = 82),
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8003, dstIp = "10.0.0.3", dstPort = 83),
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8004, dstIp = "", dstPort = 84),
+                        ),
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworkEditorScreen(
+                    container = app.container,
+                    networkId = saved.id,
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithTag(EDITOR_SAVE_BUTTON_TAG).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithTag(EDITOR_SAVE_BUTTON_TAG).performClick()
+        val emptyDstIpErr = app.getString(R.string.editor_err_pf_dst_ip_empty)
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText(emptyDstIpErr).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(editorTabTag(2)).assertIsSelected()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(2), useUnmergedTree = true).assertIsDisplayed()
+        // Lower row's error is automatically brought into the visible viewport
+        composeRule.onNodeWithText(emptyDstIpErr).assertIsDisplayed()
+    }
+
+    @Test
+    fun `NetworkEditorScreen failed save while search mode is active exits search, switches tab, and scrolls to invalid field`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "search-autoscroll",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    proxyCidrs = listOf("bad-cidr"),
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworkEditorScreen(
+                    container = app.container,
+                    networkId = saved.id,
+                    onBack = {},
+                )
+            }
+        }
+
+        val searchCd = app.getString(R.string.common_search)
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithTag(EDITOR_SAVE_BUTTON_TAG).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Activate search mode and type a query so PrimaryTabRow hides and EditorSearchResults displays
+        composeRule.onNodeWithContentDescription(searchCd).performClick()
+        composeRule.waitForIdle()
+        composeRule.onNode(hasSetTextAction() and isFocused()).performTextInput("mtu")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag(editorTabTag(0)).assertDoesNotExist()
+
+        // Tap Save while search mode is active
+        composeRule.onNodeWithTag(EDITOR_SAVE_BUTTON_TAG).performClick()
+        val proxyErr = app.getString(R.string.editor_err_proxy_cidr_invalid)
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithTag(editorTabTag(1)).fetchSemanticsNodes().isNotEmpty() &&
+                composeRule.onAllNodesWithText(proxyErr).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        // Search mode closed, AdvancedTab selected, badge visible, and ProxyCidrsField scrolled into view
+        composeRule.onNodeWithTag(editorTabTag(1)).assertIsSelected()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(1), useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithText(proxyErr).assertIsDisplayed()
+    }
+
+    @Test
+    fun `NetworkEditorScreen PrimaryTabRow shows accessible per-tab error badges across multiple tabs and clears them when fixed`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val saved =
+            NetworksRepository.newNetwork(
+                NetworkConfig(
+                    networkName = "multi-tab-badges",
+                    publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                    dhcp = false,
+                    virtualIpv4 = "",
+                    portForwards =
+                        listOf(
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8080, dstIp = "", dstPort = 80),
+                        ),
+                ),
+            )
+        runBlocking {
+            app.container.networksRepository
+                .getAll()
+                .forEach { app.container.networksRepository.delete(it.id) }
+            app.container.networksRepository.save(saved)
+        }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                NetworkEditorScreen(
+                    container = app.container,
+                    networkId = saved.id,
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 3_000L) {
+            composeRule.onAllNodesWithTag(EDITOR_SAVE_BUTTON_TAG).fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Initially no tab error badges exist
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(0), useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(1), useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(2), useUnmergedTree = true).assertDoesNotExist()
+
+        // Tap Save -> Basic (0) and Port Forward (2) both show badges, Advanced (1) does not
+        composeRule.onNodeWithTag(EDITOR_SAVE_BUTTON_TAG).performClick()
+        val emptyIpErr = app.getString(R.string.editor_err_virtual_ipv4_empty)
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            composeRule.onAllNodesWithText(emptyIpErr).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(editorTabTag(0)).assertIsSelected()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(0), useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(1), useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(2), useUnmergedTree = true).assertIsDisplayed()
+
+        // Accessible TalkBack content descriptions are set on tabs with errors
+        val basicTabTitle = app.getString(R.string.editor_tab_basic)
+        val pfTabTitle = "${app.getString(R.string.editor_tab_port_forward)} (1)"
+        composeRule
+            .onNodeWithContentDescription(app.getString(R.string.editor_tab_error_badge_cd_one, basicTabTitle, 1))
+            .assertExists()
+        composeRule
+            .onNodeWithContentDescription(app.getString(R.string.editor_tab_error_badge_cd_one, pfTabTitle, 1))
+            .assertExists()
+
+        // Fixing virtualIpv4 immediately clears Basic tab's error badge while keeping Port Forward's badge
+        composeRule.onNodeWithText(app.getString(R.string.editor_virtual_ipv4)).performTextReplacement("10.126.126.1")
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(0), useUnmergedTree = true).assertDoesNotExist()
+        composeRule.onNodeWithTag(editorTabErrorBadgeTag(2), useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun `PortForwardTab registers requesters by current field key and cleans them up when rows are deleted`() {
+        val registry = EditorFieldBringIntoViewRegistry()
+        var config by mutableStateOf(
+            NetworkConfig(
+                networkName = "pf-registry",
+                portForwards =
+                    listOf(
+                        PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8000, dstIp = "10.0.0.1", dstPort = 80),
+                        PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8001, dstIp = "10.0.0.2", dstPort = 81),
+                    ),
+            ),
+        )
+        var rowIds by mutableStateOf(listOf(10L, 11L))
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Box(Modifier.size(width = 400.dp, height = 1200.dp)) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        PortForwardTab(
+                            config = config,
+                            update = { transform -> config = transform(config) },
+                            validation =
+                                EditorValidationCallbacks(
+                                    portForwardIds = rowIds,
+                                    bringIntoViewRegistry = registry,
+                                    onDeletePortForward = { idx ->
+                                        config =
+                                            config.copy(
+                                                portForwards = config.portForwards.toMutableList().apply { removeAt(idx) },
+                                            )
+                                        rowIds = rowIds.toMutableList().apply { removeAt(idx) }
+                                    },
+                                ),
+                        )
+                    }
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            setOf(
+                ConfigValidator.pfBindIp(0),
+                ConfigValidator.pfBindPort(0),
+                ConfigValidator.pfDstIp(0),
+                ConfigValidator.pfDstPort(0),
+                ConfigValidator.pfBindIp(1),
+                ConfigValidator.pfBindPort(1),
+                ConfigValidator.pfDstIp(1),
+                ConfigValidator.pfDstPort(1),
+            ),
+            registry.registeredKeys(),
+        )
+
+        // Delete row 0: row 1 shifts to index 0 and pf.1.* requesters are cleaned up
+        composeRule.runOnIdle {
+            config = config.copy(portForwards = config.portForwards.drop(1))
+            rowIds = rowIds.drop(1)
+        }
+        composeRule.waitForIdle()
+
+        assertEquals(
+            setOf(
+                ConfigValidator.pfBindIp(0),
+                ConfigValidator.pfBindPort(0),
+                ConfigValidator.pfDstIp(0),
+                ConfigValidator.pfDstPort(0),
+            ),
+            registry.registeredKeys(),
+        )
     }
 }

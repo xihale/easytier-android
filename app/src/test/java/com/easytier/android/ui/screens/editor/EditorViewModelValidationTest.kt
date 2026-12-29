@@ -600,4 +600,94 @@ class EditorViewModelValidationTest {
                     .isEmpty(),
             )
         }
+
+    @Test
+    fun `save emits focusField alongside focusTab for lower AdvancedTab and PortForwardTab errors and clears on consume or valid save`() =
+        runTest(testDispatcher) {
+            val gateway = FakeEditorGateway()
+            val vm = EditorViewModel(gateway, TestErrorFormatter)
+            vm.load(null)
+            advanceUntilIdle()
+
+            // Lower AdvancedTab field: PROXY_CIDRS
+            vm.update { it.copy(proxyCidrs = listOf("not-a-cidr")) }
+            var savedId: String? = null
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertNull(savedId)
+            assertEquals(1, vm.focusTab.value)
+            assertEquals(ConfigValidator.PROXY_CIDRS, vm.focusField.value)
+            val firstReq = vm.focusRequest.value
+            assertNotNull(firstReq)
+            assertEquals(1, firstReq!!.tabIndex)
+            assertEquals(ConfigValidator.PROXY_CIDRS, firstReq.fieldKey)
+
+            // Repeated failed save increments requestId so UI re-triggers auto-scroll
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+            val secondReq = vm.focusRequest.value
+            assertNotNull(secondReq)
+            assertTrue(secondReq!!.requestId > firstReq.requestId)
+
+            vm.consumeFocusTarget()
+            assertNull(vm.focusTab.value)
+            assertNull(vm.focusField.value)
+            assertNull(vm.focusRequest.value)
+
+            // Fix AdvancedTab error and introduce a lower PortForwardTab error
+            vm.update {
+                it.copy(
+                    proxyCidrs = emptyList(),
+                    portForwards =
+                        listOf(
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8080, dstIp = "10.0.0.1", dstPort = 80),
+                            PortForwardEntry(bindIp = "0.0.0.0", bindPort = 8081, dstIp = "10.0.0.2", dstPort = 0),
+                        ),
+                )
+            }
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertNull(savedId)
+            assertEquals(2, vm.focusTab.value)
+            assertEquals(ConfigValidator.pfDstPort(1), vm.focusField.value)
+
+            // Fixing the error and saving clears focus state
+            vm.update { c ->
+                c.copy(
+                    portForwards =
+                        c.portForwards.mapIndexed { idx, pf ->
+                            if (idx == 1) pf.copy(dstPort = 443) else pf
+                        },
+                )
+            }
+            vm.save(startEnabled = false) { savedId = it }
+            advanceUntilIdle()
+
+            assertNotNull(savedId)
+            assertNull(vm.focusTab.value)
+            assertNull(vm.focusField.value)
+            assertNull(vm.focusRequest.value)
+        }
+
+    @Test
+    fun `countErrorsByTab aggregates active fieldErrors per tab using ConfigValidator mapping`() {
+        assertTrue(countErrorsByTab(emptyMap()).isEmpty())
+
+        val errors =
+            mapOf(
+                ConfigValidator.VIRTUAL_IPV4 to "bad ip",
+                ConfigValidator.NETWORK_LENGTH to "bad prefix",
+                ConfigValidator.PROXY_CIDRS to "bad cidr",
+                ConfigValidator.EXIT_NODES to "bad exit",
+                ConfigValidator.RECV_BPS_LIMIT to "bad bps",
+                ConfigValidator.pfDstIp(0) to "empty dst ip",
+                ConfigValidator.pfDstPort(1) to "bad port",
+            )
+        val counts = countErrorsByTab(errors)
+        assertEquals(2, counts[0])
+        assertEquals(3, counts[1])
+        assertEquals(2, counts[2])
+    }
 }

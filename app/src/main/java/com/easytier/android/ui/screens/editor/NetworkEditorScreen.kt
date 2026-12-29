@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Badge
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -48,6 +49,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -55,6 +58,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -89,7 +94,32 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+
+/** 保存校验失败时的一次性聚焦定位请求（带递增 requestId，支持重复点击保存再次滚动定位）。 */
+internal data class EditorValidationFocusRequest(
+    val tabIndex: Int,
+    val fieldKey: String,
+    val requestId: Long,
+)
+
+/** 按 Tab 索引聚合当前存在校验错误的字段数量（0=Basic，1=Advanced，2=PortForward）。 */
+internal fun countErrorsByTab(fieldErrors: Map<String, String>): Map<Int, Int> {
+    if (fieldErrors.isEmpty()) return emptyMap()
+    val counts = LinkedHashMap<Int, Int>(3)
+    for (fieldKey in fieldErrors.keys) {
+        val tabIndex = ConfigValidator.tabIndexForField(fieldKey)
+        counts[tabIndex] = (counts[tabIndex] ?: 0) + 1
+    }
+    return counts
+}
+
+internal fun editorTabTag(tabIndex: Int): String = "editor_tab_$tabIndex"
+
+internal fun editorTabErrorBadgeTag(tabIndex: Int): String = "editor_tab_error_badge_$tabIndex"
 
 /** 编辑器保存完成回调结果；当对运行中网络仅执行「保存」时 [deferredOnRunningNetwork] 为 true。 */
 data class EditorSaveResult(
@@ -401,6 +431,14 @@ class EditorViewModel internal constructor(
     private val _focusTab = MutableStateFlow<Int?>(null)
     val focusTab = _focusTab.asStateFlow()
 
+    /** 保存被拦截时需滚动定位的首个非法字段 key（一次性事件，消费后清 null）。 */
+    private val _focusField = MutableStateFlow<String?>(null)
+    val focusField = _focusField.asStateFlow()
+
+    private var nextFocusRequestId = 0L
+    private val focusRequestFlow = MutableStateFlow<EditorValidationFocusRequest?>(null)
+    internal val focusRequest: StateFlow<EditorValidationFocusRequest?> = focusRequestFlow.asStateFlow()
+
     /** 合并实时输入错误（数值解析/范围）与保存时模型校验错误，按 Tab 与字段顺序排列。 */
     private val liveFieldErrors = LinkedHashMap<String, String>()
     private val modelFieldErrors = LinkedHashMap<String, String>()
@@ -438,6 +476,16 @@ class EditorViewModel internal constructor(
         _focusTab.value = null
     }
 
+    fun consumeFocusField() {
+        _focusField.value = null
+    }
+
+    internal fun consumeFocusTarget() {
+        _focusTab.value = null
+        _focusField.value = null
+        focusRequestFlow.value = null
+    }
+
     fun load(id: String?) {
         if (hasLoaded && loadedKey == id && (loadJob?.isActive == true || _network.value != null)) {
             return
@@ -451,6 +499,7 @@ class EditorViewModel internal constructor(
                 modelFieldErrors.clear()
                 _fieldErrors.value = emptyMap()
                 _rawFieldTexts.value = emptyMap()
+                consumeFocusTarget()
                 if (id == null) {
                     val created =
                         createNewNetwork?.invoke() ?: run {
@@ -723,11 +772,20 @@ class EditorViewModel internal constructor(
         val merged = publishFieldErrors()
         if (merged.isNotEmpty()) {
             val (firstKey, firstMsg) = merged.entries.first()
+            val targetTab = ConfigValidator.tabIndexForField(firstKey)
             _saveError.value = formatter.formatFieldSummary(firstKey, firstMsg)
-            _focusTab.value = ConfigValidator.tabIndexForField(firstKey)
+            _focusTab.value = targetTab
+            _focusField.value = firstKey
+            focusRequestFlow.value =
+                EditorValidationFocusRequest(
+                    tabIndex = targetTab,
+                    fieldKey = firstKey,
+                    requestId = ++nextFocusRequestId,
+                )
             return false
         }
         _saveError.value = null
+        consumeFocusTarget()
         return true
     }
 
@@ -859,7 +917,7 @@ fun NetworkEditorScreen(
     val original by vm.original.collectAsStateWithLifecycle()
     val notFound by vm.notFound.collectAsStateWithLifecycle()
     val saveError by vm.saveError.collectAsStateWithLifecycle()
-    val focusTab by vm.focusTab.collectAsStateWithLifecycle()
+    val focusRequest by vm.focusRequest.collectAsStateWithLifecycle()
     val fieldErrors by vm.fieldErrors.collectAsStateWithLifecycle()
     val rawFieldTexts by vm.rawFieldTexts.collectAsStateWithLifecycle()
     val portForwardIds by vm.portForwardIds.collectAsStateWithLifecycle()
@@ -868,6 +926,7 @@ fun NetworkEditorScreen(
     val snackbar = remember { SnackbarHostState() }
     val context = LocalContext.current
     val haptics = rememberHaptics()
+    val bringIntoViewRegistry = remember { EditorFieldBringIntoViewRegistry() }
 
     val pagerState = rememberPagerState(pageCount = { 3 })
     val basicScroll = rememberScrollState()
@@ -886,23 +945,39 @@ fun NetworkEditorScreen(
         }
     }
 
-    LaunchedEffect(focusTab) {
-        focusTab?.let { targetTab ->
-            if (searchActive) {
-                searchActive = false
-                searchQuery = ""
-            }
-            if (pagerState.currentPage != targetTab) {
-                pagerState.animateScrollToPage(targetTab)
-            }
-            vm.consumeFocusTab()
+    LaunchedEffect(focusRequest) {
+        val request = focusRequest ?: return@LaunchedEffect
+        val wasShowingSearch = searchActive && searchQuery.isNotBlank()
+        if (searchActive) {
+            searchActive = false
+            searchQuery = ""
         }
+        if (wasShowingSearch) {
+            withTimeoutOrNull(1_500L) {
+                snapshotFlow { pagerState.layoutInfo.visiblePagesInfo.isNotEmpty() }
+                    .first { it }
+            }
+        }
+        if (pagerState.currentPage != request.tabIndex) {
+            pagerState.animateScrollToPage(request.tabIndex)
+        }
+        val requester =
+            withTimeoutOrNull(1_500L) {
+                snapshotFlow { bringIntoViewRegistry[request.fieldKey] }
+                    .filterNotNull()
+                    .first()
+            }
+        if (requester != null) {
+            withFrameNanos {}
+            requester.bringIntoView()
+        }
+        vm.consumeFocusTarget()
     }
 
     LaunchedEffect(networkId) { vm.load(networkId) }
 
     val validationCallbacks =
-        remember(fieldErrors, rawFieldTexts, portForwardIds, vm) {
+        remember(fieldErrors, rawFieldTexts, portForwardIds, vm, bringIntoViewRegistry) {
             EditorValidationCallbacks(
                 fieldErrors = fieldErrors,
                 rawFieldTexts = rawFieldTexts,
@@ -910,7 +985,12 @@ fun NetworkEditorScreen(
                 onFieldErrorChange = vm::onFieldErrorChange,
                 onRawFieldTextChange = vm::onRawFieldTextChange,
                 onDeletePortForward = vm::deletePortForward,
+                bringIntoViewRegistry = bringIntoViewRegistry,
             )
+        }
+    val searchValidationCallbacks =
+        remember(validationCallbacks) {
+            validationCallbacks.copy(bringIntoViewRegistry = null)
         }
 
     val dirty = hasUnsavedChanges(network = network, original = original, rawFieldTexts = rawFieldTexts)
@@ -1147,15 +1227,27 @@ fun NetworkEditorScreen(
 
             if (!showSearchResults) {
                 val pfCount = saved?.config?.portForwards?.size ?: 0
+                val tabErrorCounts = remember(fieldErrors) { countErrorsByTab(fieldErrors) }
+                val selectedTabHasErrors = (tabErrorCounts[pagerState.currentPage] ?: 0) > 0
                 PrimaryTabRow(
                     selectedTabIndex = pagerState.currentPage,
                     containerColor = Color.Transparent,
-                    contentColor = MaterialTheme.colorScheme.primary,
+                    contentColor =
+                        if (selectedTabHasErrors) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.primary
+                        },
                     divider = {},
                     indicator = {
                         TabRowDefaults.PrimaryIndicator(
                             modifier = Modifier.tabIndicatorOffset(pagerState.currentPage, matchContentSize = true),
-                            color = MaterialTheme.colorScheme.primary,
+                            color =
+                                if (selectedTabHasErrors) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
                         )
                     },
                 ) {
@@ -1168,20 +1260,75 @@ fun NetworkEditorScreen(
                             stringResource(R.string.editor_tab_port_forward)
                         },
                     ).forEachIndexed { i, title ->
+                        val errorCount = tabErrorCounts[i] ?: 0
+                        val hasError = errorCount > 0
+                        val tabErrorDescription =
+                            if (hasError) {
+                                stringResource(
+                                    if (errorCount == 1) {
+                                        R.string.editor_tab_error_badge_cd_one
+                                    } else {
+                                        R.string.editor_tab_error_badge_cd
+                                    },
+                                    title,
+                                    errorCount,
+                                )
+                            } else {
+                                null
+                            }
                         Tab(
                             selected = pagerState.currentPage == i,
                             onClick = {
                                 scope.launch { pagerState.animateScrollToPage(i) }
                             },
-                            selectedContentColor = MaterialTheme.colorScheme.primary,
-                            unselectedContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier =
+                                Modifier
+                                    .testTag(editorTabTag(i))
+                                    .then(
+                                        if (tabErrorDescription != null) {
+                                            Modifier.semantics { contentDescription = tabErrorDescription }
+                                        } else {
+                                            Modifier
+                                        },
+                                    ),
+                            selectedContentColor =
+                                if (hasError) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.primary
+                                },
+                            unselectedContentColor =
+                                if (hasError) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
                             text = {
-                                Text(
-                                    text = title,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Text(
+                                        text = title,
+                                        modifier = Modifier.weight(1f, fill = false),
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    if (hasError) {
+                                        Badge(
+                                            modifier = Modifier.testTag(editorTabErrorBadgeTag(i)),
+                                            containerColor = MaterialTheme.colorScheme.error,
+                                            contentColor = MaterialTheme.colorScheme.onError,
+                                        ) {
+                                            Text(
+                                                text = if (errorCount > 99) "99+" else errorCount.toString(),
+                                                maxLines = 1,
+                                                softWrap = false,
+                                            )
+                                        }
+                                    }
+                                }
                             },
                         )
                     }
@@ -1234,7 +1381,7 @@ fun NetworkEditorScreen(
                                 query = searchQuery,
                                 config = saved.config,
                                 update = vm::update,
-                                validation = validationCallbacks,
+                                validation = searchValidationCallbacks,
                                 splitTunnel = splitTunnelState,
                             )
                         } else {

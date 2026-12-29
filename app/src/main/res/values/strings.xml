@@ -291,6 +291,8 @@
     <string name="editor_tab_basic">基本</string>
     <string name="editor_tab_advanced">高级</string>
     <string name="editor_tab_port_forward">端口转发</string>
+    <string name="editor_tab_error_badge_cd_one">%1$s，有 %2$d 处错误</string>
+    <string name="editor_tab_error_badge_cd">%1$s，有 %2$d 处错误</string>
     <string name="editor_not_found_title">网络不存在</string>
     <string name="editor_not_found_hint">该网络可能已被删除</string>
     <string name="editor_save">保存</string>
