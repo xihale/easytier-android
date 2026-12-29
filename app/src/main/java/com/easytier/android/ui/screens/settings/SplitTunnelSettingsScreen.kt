@@ -1,5 +1,6 @@
 package com.easytier.android.ui.screens.settings
 
+import android.content.ClipData
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
@@ -24,10 +25,12 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,11 +39,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +77,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.platform.ClipEntry
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
@@ -90,6 +100,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.R
 import com.easytier.android.data.store.SplitTunnelMode
+import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.EmptyState
@@ -111,6 +122,14 @@ internal data class InstalledAppItem(
     val isSystemApp: Boolean,
     val labelLower: String = label.lowercase(),
     val packageNameLower: String = packageName.lowercase(),
+)
+
+internal data class SplitTunnelCopySource(
+    val id: String,
+    val title: String,
+    val mode: SplitTunnelMode,
+    val apps: Set<String>,
+    val isGlobal: Boolean = false,
 )
 
 private data class SplitTunnelModeOptionMeta(
@@ -277,6 +296,24 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
     val vm: SettingsViewModel = viewModel()
     val s by vm.settings.collectAsStateWithLifecycle()
     val serviceRunning by vm.serviceRunning.collectAsStateWithLifecycle()
+    val networks by vm.networks.collectAsStateWithLifecycle()
+
+    val copySources =
+        remember(networks) {
+            networks.mapNotNull { net ->
+                val override = net.splitTunnelOverride
+                if (override != null && override.mode != SplitTunnelMode.Off && override.apps.isNotEmpty()) {
+                    SplitTunnelCopySource(
+                        id = net.id,
+                        title = net.config.networkName,
+                        mode = override.mode,
+                        apps = override.apps,
+                    )
+                } else {
+                    null
+                }
+            }
+        }
 
     SplitTunnelPicker(
         title = stringResource(R.string.settings_split_tunnel),
@@ -294,6 +331,8 @@ fun SplitTunnelSettingsScreen(onBack: () -> Unit) {
         onToggleApp = vm::toggleSplitTunnelApp,
         onClearApps = { vm.setSplitTunnelApps(emptySet()) },
         onRestoreApps = vm::setSplitTunnelApps,
+        onReplaceApps = vm::setSplitTunnelApps,
+        copySources = copySources,
         onBack = onBack,
     )
 }
@@ -315,11 +354,14 @@ internal fun SplitTunnelPicker(
     onToggleApp: (String) -> Unit,
     onClearApps: () -> Unit,
     onRestoreApps: ((Set<String>) -> Unit)? = null,
+    onReplaceApps: ((Set<String>) -> Unit)? = onRestoreApps,
+    copySources: List<SplitTunnelCopySource> = emptyList(),
     onBack: () -> Unit,
     installedAppsLoader: suspend (Context) -> List<InstalledAppItem> = ::loadInstalledApps,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    val clipboard = LocalClipboard.current
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -327,6 +369,8 @@ internal fun SplitTunnelPicker(
     var showSystemApps by rememberSaveable { mutableStateOf(false) }
     var installedApps by remember { mutableStateOf<List<InstalledAppItem>?>(null) }
     var sortPriorityPackages by remember { mutableStateOf(selectedApps) }
+    var overflowMenuExpanded by remember { mutableStateOf(false) }
+    var showCopySourceSheet by remember { mutableStateOf(false) }
     val iconCache = remember { LruCache<String, ImageBitmap>(120) }
 
     LaunchedEffect(mode) {
@@ -380,6 +424,131 @@ internal fun SplitTunnelPicker(
         maybeNotifyLiveRebuild()
     }
 
+    val allVisibleSelected =
+        remember(filteredApps, selectedApps) {
+            filteredApps.isNotEmpty() && filteredApps.all { it.packageName in selectedApps }
+        }
+
+    fun handleToggleAllVisible() {
+        val replaceApps = onReplaceApps ?: return
+        if (filteredApps.isEmpty()) return
+        val visiblePackages = filteredApps.mapTo(HashSet(filteredApps.size)) { it.packageName }
+        val nextApps =
+            if (allVisibleSelected) {
+                selectedApps - visiblePackages
+            } else {
+                selectedApps + visiblePackages
+            }
+        replaceApps(nextApps)
+        maybeNotifyLiveRebuild()
+    }
+
+    fun handleCopyPackages() {
+        if (selectedApps.isEmpty()) return
+        val text = formatSplitTunnelPackages(selectedApps)
+        val count = selectedApps.size
+        scope.launch {
+            clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("split_tunnel_packages", text)))
+            snackbarHostState.currentSnackbarData?.dismiss()
+            snackbarHostState.showSnackbar(
+                message = resources.getQuantityString(R.plurals.split_tunnel_copied_snackbar, count, count),
+                duration = SnackbarDuration.Short,
+            )
+        }
+    }
+
+    fun handlePastePackages() {
+        val replaceApps = onReplaceApps ?: return
+        val currentInstalled = installedApps ?: return
+        scope.launch {
+            val clipData = clipboard.getClipEntry()?.clipData
+            val clipText =
+                if (clipData != null && clipData.itemCount > 0) {
+                    clipData
+                        .getItemAt(0)
+                        .coerceToText(context)
+                        ?.toString()
+                        .orEmpty()
+                } else {
+                    ""
+                }
+            val parsed = parseSplitTunnelPackages(clipText)
+            if (parsed.isEmpty()) {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = resources.getString(R.string.split_tunnel_paste_empty_snackbar),
+                    duration = SnackbarDuration.Short,
+                )
+                return@launch
+            }
+            val matchResult =
+                matchInstalledPackages(
+                    parsedPackages = parsed,
+                    installedApps = currentInstalled,
+                    selfPackageName = context.packageName,
+                )
+            if (matchResult.matched.isEmpty()) {
+                snackbarHostState.currentSnackbarData?.dismiss()
+                snackbarHostState.showSnackbar(
+                    message = resources.getString(R.string.split_tunnel_paste_none_installed_snackbar),
+                    duration = SnackbarDuration.Short,
+                )
+                return@launch
+            }
+            val previousApps = selectedApps
+            sortPriorityPackages = matchResult.matched
+            replaceApps(matchResult.matched)
+            val matchedCount = matchResult.matched.size
+            val message =
+                if (matchResult.skippedCount > 0) {
+                    resources.getQuantityString(
+                        R.plurals.split_tunnel_pasted_with_skipped_snackbar,
+                        matchedCount,
+                        matchedCount,
+                        matchResult.skippedCount,
+                    )
+                } else {
+                    resources.getQuantityString(
+                        R.plurals.split_tunnel_pasted_snackbar,
+                        matchedCount,
+                        matchedCount,
+                    )
+                }
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result =
+                snackbarHostState.showSnackbar(
+                    message = message,
+                    actionLabel = resources.getString(R.string.common_undo),
+                    duration = SnackbarDuration.Long,
+                )
+            if (result == SnackbarResult.ActionPerformed) {
+                sortPriorityPackages = previousApps
+                replaceApps(previousApps)
+            }
+        }
+    }
+
+    fun handleApplyCopySource(source: SplitTunnelCopySource) {
+        val replaceApps = onReplaceApps ?: return
+        val previousApps = selectedApps
+        val nextApps = source.apps - context.packageName
+        sortPriorityPackages = nextApps
+        replaceApps(nextApps)
+        scope.launch {
+            snackbarHostState.currentSnackbarData?.dismiss()
+            val result =
+                snackbarHostState.showSnackbar(
+                    message = resources.getString(R.string.split_tunnel_copied_from_network_snackbar, source.title),
+                    actionLabel = resources.getString(R.string.common_undo),
+                    duration = SnackbarDuration.Long,
+                )
+            if (result == SnackbarResult.ActionPerformed) {
+                sortPriorityPackages = previousApps
+                replaceApps(previousApps)
+            }
+        }
+    }
+
     fun handleClearApps() {
         val previousApps = selectedApps
         onClearApps()
@@ -410,9 +579,98 @@ internal fun SplitTunnelPicker(
                 title = title,
                 onBack = onBack,
             ) {
-                if (mode != null && mode != SplitTunnelMode.Off && selectedApps.isNotEmpty()) {
-                    TextButton(onClick = ::handleClearApps) {
-                        Text(stringResource(R.string.split_tunnel_clear))
+                if (mode != null && mode != SplitTunnelMode.Off) {
+                    if (selectedApps.isNotEmpty()) {
+                        TextButton(onClick = ::handleClearApps) {
+                            Text(stringResource(R.string.split_tunnel_clear))
+                        }
+                    }
+                    Box {
+                        IconButton(
+                            onClick = { overflowMenuExpanded = true },
+                            modifier = Modifier.testTag("split_tunnel_more_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.MoreVert,
+                                contentDescription = stringResource(R.string.split_tunnel_more_options),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = overflowMenuExpanded,
+                            onDismissRequest = { overflowMenuExpanded = false },
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                        ) {
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        stringResource(
+                                            if (allVisibleSelected) {
+                                                R.string.split_tunnel_deselect_all_visible
+                                            } else {
+                                                R.string.split_tunnel_select_all_visible
+                                            },
+                                        ),
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = if (allVisibleSelected) AppIcons.Deselect else AppIcons.SelectAll,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                enabled = filteredApps.isNotEmpty() && onReplaceApps != null,
+                                onClick = {
+                                    overflowMenuExpanded = false
+                                    handleToggleAllVisible()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.split_tunnel_copy_packages)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AppIcons.ContentCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                enabled = selectedApps.isNotEmpty(),
+                                onClick = {
+                                    overflowMenuExpanded = false
+                                    handleCopyPackages()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.split_tunnel_paste_packages)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AppIcons.ContentPaste,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                enabled = installedApps != null && onReplaceApps != null,
+                                onClick = {
+                                    overflowMenuExpanded = false
+                                    handlePastePackages()
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.split_tunnel_copy_from_network)) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = AppIcons.FileCopy,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                },
+                                enabled = copySources.isNotEmpty() && onReplaceApps != null,
+                                onClick = {
+                                    overflowMenuExpanded = false
+                                    showCopySourceSheet = true
+                                },
+                            )
+                        }
                     }
                 }
             }
@@ -596,6 +854,94 @@ internal fun SplitTunnelPicker(
                                 )
                                 Spacer(Modifier.height(6.dp))
                             }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCopySourceSheet) {
+        SplitTunnelCopySourceSheet(
+            sources = copySources,
+            onSelectSource = { source ->
+                showCopySourceSheet = false
+                handleApplyCopySource(source)
+            },
+            onDismiss = { showCopySourceSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun SplitTunnelCopySourceSheet(
+    sources: List<SplitTunnelCopySource>,
+    onSelectSource: (SplitTunnelCopySource) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AppModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(
+            modifier =
+                Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.split_tunnel_copy_from_network),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            Text(
+                text = stringResource(R.string.split_tunnel_copy_from_network_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+            Spacer(Modifier.height(8.dp))
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+            ) {
+                sources.forEachIndexed { index, source ->
+                    if (index > 0) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(horizontal = 20.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        )
+                    }
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectSource(source) }
+                                .padding(horizontal = 20.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                        ) {
+                            Text(
+                                text = source.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = formatSplitTunnelSummary(source.mode, source.apps.size),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
                         }
                     }
                 }

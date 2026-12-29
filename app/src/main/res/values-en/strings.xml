@@ -554,6 +554,29 @@
     <string name="split_tunnel_show_system">System apps</string>
     <string name="split_tunnel_selected_count">%1$d selected</string>
     <string name="split_tunnel_clear">Clear</string>
+    <string name="split_tunnel_more_options">More options</string>
+    <string name="split_tunnel_select_all_visible">Select all visible</string>
+    <string name="split_tunnel_deselect_all_visible">Deselect all visible</string>
+    <string name="split_tunnel_copy_packages">Copy package list</string>
+    <string name="split_tunnel_paste_packages">Paste package list</string>
+    <string name="split_tunnel_copy_from_network">Copy from another network</string>
+    <string name="split_tunnel_copy_from_network_desc">Choose a profile to copy its selected app list</string>
+    <string name="split_tunnel_copy_source_global">Global default</string>
+    <plurals name="split_tunnel_copied_snackbar">
+        <item quantity="one">Copied %1$d package</item>
+        <item quantity="other">Copied %1$d packages</item>
+    </plurals>
+    <plurals name="split_tunnel_pasted_snackbar">
+        <item quantity="one">Pasted %1$d app</item>
+        <item quantity="other">Pasted %1$d apps</item>
+    </plurals>
+    <plurals name="split_tunnel_pasted_with_skipped_snackbar">
+        <item quantity="one">Pasted %1$d app (%2$d not installed)</item>
+        <item quantity="other">Pasted %1$d apps (%2$d not installed)</item>
+    </plurals>
+    <string name="split_tunnel_paste_empty_snackbar">No valid package names in clipboard</string>
+    <string name="split_tunnel_paste_none_installed_snackbar">None of the pasted apps are installed</string>
+    <string name="split_tunnel_copied_from_network_snackbar">Copied app list from %1$s</string>
     <string name="split_tunnel_empty_title">No matching apps</string>
     <string name="split_tunnel_empty_hint">Try another keyword or enable "System apps"</string>
     <string name="split_tunnel_empty_hint_with_system">Try another keyword</string>

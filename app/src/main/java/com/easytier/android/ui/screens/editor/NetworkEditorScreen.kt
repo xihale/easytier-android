@@ -88,6 +88,7 @@ import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberProxyModeEnabledFeedback
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.ui.screens.settings.SplitTunnelCopySource
 import com.easytier.android.ui.screens.settings.SplitTunnelPicker
 import com.easytier.android.ui.screens.settings.formatSplitTunnelSummary
 import kotlinx.coroutines.Job
@@ -1094,6 +1095,43 @@ fun NetworkEditorScreen(
 
     if (showSplitTunnelPicker && network != null) {
         val globalSummary = formatSplitTunnelSummary(globalSettings.splitTunnelMode, globalSettings.splitTunnelApps.size)
+        val globalSourceTitle = stringResource(R.string.split_tunnel_copy_source_global)
+        val currentNetworkId = network?.id
+        val copySources =
+            remember(globalSettings, allNetworks, currentNetworkId, globalSourceTitle) {
+                buildList {
+                    if (globalSettings.splitTunnelMode != SplitTunnelMode.Off &&
+                        globalSettings.splitTunnelApps.isNotEmpty()
+                    ) {
+                        add(
+                            SplitTunnelCopySource(
+                                id = "__global__",
+                                title = globalSourceTitle,
+                                mode = globalSettings.splitTunnelMode,
+                                apps = globalSettings.splitTunnelApps,
+                                isGlobal = true,
+                            ),
+                        )
+                    }
+                    allNetworks.forEach { other ->
+                        val override = other.splitTunnelOverride
+                        if (other.id != currentNetworkId &&
+                            override != null &&
+                            override.mode != SplitTunnelMode.Off &&
+                            override.apps.isNotEmpty()
+                        ) {
+                            add(
+                                SplitTunnelCopySource(
+                                    id = other.id,
+                                    title = other.config.networkName,
+                                    mode = override.mode,
+                                    apps = override.apps,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
         SplitTunnelPicker(
             title = stringResource(R.string.settings_split_tunnel),
             mode = network?.splitTunnelOverride?.mode,
@@ -1105,6 +1143,8 @@ fun NetworkEditorScreen(
             onToggleApp = vm::toggleSplitTunnelApp,
             onClearApps = vm::clearSplitTunnelApps,
             onRestoreApps = vm::restoreSplitTunnelApps,
+            onReplaceApps = vm::restoreSplitTunnelApps,
+            copySources = copySources,
             onBack = { showSplitTunnelPicker = false },
         )
         return

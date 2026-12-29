@@ -545,6 +545,26 @@
     <string name="split_tunnel_show_system">系统应用</string>
     <string name="split_tunnel_selected_count">已选 %1$d 个应用</string>
     <string name="split_tunnel_clear">清空</string>
+    <string name="split_tunnel_more_options">更多操作</string>
+    <string name="split_tunnel_select_all_visible">全选当前列表</string>
+    <string name="split_tunnel_deselect_all_visible">取消全选当前列表</string>
+    <string name="split_tunnel_copy_packages">复制包名列表</string>
+    <string name="split_tunnel_paste_packages">粘贴包名列表</string>
+    <string name="split_tunnel_copy_from_network">从其他网络复制</string>
+    <string name="split_tunnel_copy_from_network_desc">选择一个配置以复制其已选应用列表</string>
+    <string name="split_tunnel_copy_source_global">全局默认</string>
+    <plurals name="split_tunnel_copied_snackbar">
+        <item quantity="other">已复制 %1$d 个包名</item>
+    </plurals>
+    <plurals name="split_tunnel_pasted_snackbar">
+        <item quantity="other">已粘贴 %1$d 个应用</item>
+    </plurals>
+    <plurals name="split_tunnel_pasted_with_skipped_snackbar">
+        <item quantity="other">已粘贴 %1$d 个应用（%2$d 个未安装）</item>
+    </plurals>
+    <string name="split_tunnel_paste_empty_snackbar">剪贴板中没有有效的包名</string>
+    <string name="split_tunnel_paste_none_installed_snackbar">粘贴的应用均未安装</string>
+    <string name="split_tunnel_copied_from_network_snackbar">已从「%1$s」复制应用列表</string>
     <string name="split_tunnel_empty_title">未找到匹配的应用</string>
     <string name="split_tunnel_empty_hint">试试换个关键词，或开启「系统应用」</string>
     <string name="split_tunnel_empty_hint_with_system">试试换个关键词搜索</string>
