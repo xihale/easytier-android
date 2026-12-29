@@ -24,6 +24,7 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       CARGO_NDK_VERSION: '4.1.2'
     permissions:
@@ -33,7 +34,24 @@ jobs:
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
     steps:
+      # fetch-depth: 0 拉全量历史，用于校验 HEAD 是否在 origin/main 历史上
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Verify main branch and origin/main ancestry
+        run: |
+          set -euo pipefail
+          if [ "${GITHUB_REF:-}" != "refs/heads/main" ]; then
+            echo "::error::JNI Build 仅允许从 refs/heads/main 触发（当前 ref: ${GITHUB_REF:-<unset>}）" >&2
+            exit 1
+          fi
+          git fetch --force --no-tags origin "refs/heads/main:refs/remotes/origin/main"
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::当前提交 $(git rev-parse --short HEAD) 不在 origin/main 历史上，请先合并到 main 后再触发构建" >&2
+            exit 1
+          fi
+          echo "Verified refs/heads/main and origin/main ancestry for $(git rev-parse --short HEAD)"
 
       - name: Resolve upstream ref
         id: resolve-ref
@@ -139,13 +157,17 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "1"
           CARGO_PROFILE_RELEASE_STRIP: symbols
         run: |
-          set -e
+          set -euo pipefail
           if [ ! -d "$ANDROID_NDK_ROOT" ]; then
+            if [ -z "${ANDROID_HOME:-}" ]; then
+              echo "::error::Android NDK not found: ANDROID_HOME is unset or empty" >&2
+              exit 1
+            fi
             shopt -s nullglob
-            ndk_dirs=("$ANDROID_HOME"/ndk/*)
+            ndk_dirs=("${ANDROID_HOME}"/ndk/*)
             shopt -u nullglob
             if [ "${#ndk_dirs[@]}" -eq 0 ]; then
-              echo "::error::Android NDK not found under ${ANDROID_HOME:-<unset>}/ndk" >&2
+              echo "::error::Android NDK not found under ${ANDROID_HOME}/ndk" >&2
               exit 1
             fi
             ANDROID_NDK_ROOT="$(printf '%s\n' "${ndk_dirs[@]}" | sort -V | tail -n 1)"
@@ -166,7 +188,7 @@ jobs:
               $1 ~ /^[0-9]+:$/ && ($5 == "GLOBAL" || $5 == "WEAK") && $7 != "UND" {
                 name = $8
                 sub(/@.*/, "", name)
-                if (name == sym) { found = 1; exit 0 }
+                if (name == sym) { found = 1 }
               }
               END { exit (found ? 0 : 1) }
             '; then
@@ -259,6 +281,7 @@ jobs:
   publish:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     environment: jni-release
     permissions:
       contents: write
