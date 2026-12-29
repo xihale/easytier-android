@@ -1,5 +1,7 @@
 package com.easytier.android.util
 
+import com.easytier.android.core.validation.ConfigValidator
+
 /**
  * Magic DNS 自定义 Hosts（`custom_hosts` flag）的格式校验与多行解析工具。
  *
@@ -8,7 +10,6 @@ package com.easytier.android.util
  */
 object CustomHosts {
     private val DOMAIN_REGEX = Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*\\.?$")
-    private val IPV4_REGEX = Regex("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
     private val WHITESPACE_REGEX = Regex("\\s+")
 
     /** 输入框占位示例。 */
@@ -30,62 +31,7 @@ object CustomHosts {
     )
 
     /** 校验单个 IPv4 或 IPv6 字面量（不做 DNS 解析）。 */
-    fun isValidIp(raw: String): Boolean {
-        val s = raw.trim()
-        if (s.isEmpty()) return false
-        val v4Match = IPV4_REGEX.matchEntire(s)
-        if (v4Match != null) {
-            return v4Match.groupValues.drop(1).all { octet ->
-                val value = octet.toIntOrNull() ?: return false
-                // 避免前导零八进制歧义（允许单独的 "0"）
-                if (octet.length > 1 && octet.startsWith('0')) return false
-                value in 0..255
-            }
-        }
-        return isValidIpv6(s)
-    }
-
-    private fun isValidIpv6(s: String): Boolean {
-        if (!s.contains(':')) return false
-        // 仅允许十六进制、冒号、以及末尾嵌入 IPv4 的点
-        if (!s.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' || it == ':' || it == '.' }) {
-            return false
-        }
-        val doubleColonParts = s.split("::")
-        if (doubleColonParts.size > 2) return false
-        val hasCompression = doubleColonParts.size == 2
-
-        fun countGroups(part: String): Int? {
-            if (part.isEmpty()) return 0
-            val tokens = part.split(':')
-            var count = 0
-            tokens.forEachIndexed { idx, token ->
-                if (token.isEmpty()) return null
-                if (token.contains('.')) {
-                    // 嵌入 IPv4 仅允许出现在末尾
-                    if (idx != tokens.lastIndex) return null
-                    if (IPV4_REGEX.matchEntire(token) == null || !isValidIp(token)) return null
-                    count += 2
-                } else {
-                    if (token.length > 4) return null
-                    if (token.toIntOrNull(16) == null) return null
-                    count += 1
-                }
-            }
-            return count
-        }
-
-        val leftCount = countGroups(doubleColonParts[0]) ?: return false
-        return if (hasCompression) {
-            val rightPart = doubleColonParts[1]
-            // 嵌入 IPv4 只能出现在整体最后一段（即 rightPart，或 rightPart 为空时 leftPart）
-            val rightCount = countGroups(rightPart) ?: return false
-            if (rightPart.isNotEmpty() && doubleColonParts[0].contains('.')) return false
-            leftCount + rightCount < 8
-        } else {
-            leftCount == 8
-        }
-    }
+    fun isValidIp(raw: String): Boolean = ConfigValidator.isValidIp(raw)
 
     /** 校验单个域名标签序列（允许末尾根点）。 */
     fun isValidDomain(raw: String): Boolean {
