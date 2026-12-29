@@ -1,8 +1,6 @@
 package com.easytier.android.core.vpn
 
-import android.app.NotificationChannel
 import android.app.NotificationManager
-import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -14,7 +12,6 @@ import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.annotation.StringRes
-import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.clash.ClashRouteGenerator
@@ -825,16 +822,16 @@ class EasyTierVpnService : VpnService() {
         )
     }
 
-    /** 失败通知：点按打开应用申请授权并自动重试。无通知权限时降级记录告警日志。 */
+    /** 失败通知：点按按当前模式重试，或通过操作按钮直接查看诊断日志。无通知权限时静默放弃。 */
     internal fun postFailureNotification(cause: Throwable) {
         val reasonMessage = getString(failureMessageRes(classifySetupFailure(cause)))
         VpnAlertNotifications.postFailureAlert(
             context = this,
             title = getString(R.string.vpn_alert_title),
             message = reasonMessage,
-            onLogWarn = { warnMsg ->
-                Log.w(TAG, warnMsg)
-                logDiagnosticW(warnMsg)
+            onLogWarn = { msg ->
+                Log.w(TAG, msg)
+                logDiagnosticW(msg)
             },
         )
     }

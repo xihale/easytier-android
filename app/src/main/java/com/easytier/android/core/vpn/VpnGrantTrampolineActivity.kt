@@ -100,7 +100,7 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
                         onRetry = {
                             awaitingSettingsReturn = false
                             recoveryMode = null
-                            launchVpnPrepareOrStart()
+                            launchModeAwareStart()
                         },
                         onOpenVpnSettings = {
                             if (openVpnSettings(this@VpnGrantTrampolineActivity)) {
@@ -122,7 +122,7 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
 
         when (intent?.action) {
             ACTION_SHORTCUT_CONNECT -> handleShortcutConnect()
-            else -> launchVpnPrepareOrStart()
+            else -> launchModeAwareStart()
         }
     }
 
@@ -235,6 +235,25 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         }
     }
 
+    private fun launchModeAwareStart() {
+        lifecycleScope.launch {
+            val container = (application as? EasyTierApp)?.container
+            if (container == null) {
+                finish()
+                return@launch
+            }
+            val vpnEnabled =
+                container.settingsRepository.settings
+                    .first()
+                    .enableVpn
+            if (vpnEnabled) {
+                launchVpnPrepareOrStart()
+            } else {
+                startServiceInternal(container)
+            }
+        }
+    }
+
     private fun launchVpnPrepareOrStart() {
         val prepare = VpnService.prepare(this)
         if (prepare != null) {
@@ -318,6 +337,13 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
                             err.message ?: getString(R.string.editor_err_start_failed),
                             Toast.LENGTH_LONG,
                         ).show()
+                    if (intent?.getBooleanExtra(EXTRA_OPEN_LOGS_ON_FAILURE, false) == true) {
+                        runCatching {
+                            startActivity(MainActivity.createDiagnosticLogsIntent(this@VpnGrantTrampolineActivity))
+                        }.onFailure { launchErr ->
+                            Log.e(TAG, "打开诊断日志页面失败", launchErr)
+                        }
+                    }
                 }
         } finally {
             finish()
@@ -329,18 +355,23 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
         private const val STATE_RECOVERY_MODE = "recovery_mode"
         private const val STATE_AWAITING_SETTINGS_RETURN = "awaiting_settings_return"
         private const val EXTRA_TARGET_NETWORK_NAME = "com.easytier.android.internal.TARGET_NETWORK_NAME"
+        internal const val EXTRA_OPEN_LOGS_ON_FAILURE = "com.easytier.android.internal.OPEN_LOGS_ON_FAILURE"
         internal const val ACTION_SHORTCUT_CONNECT = "com.easytier.android.internal.SHORTCUT_CONNECT"
         internal const val ACTION_SHORTCUT_DISCONNECT = "com.easytier.android.internal.SHORTCUT_DISCONNECT"
 
         fun createIntent(
             context: Context,
             targetNetworkName: String? = null,
+            openLogsOnFailure: Boolean = false,
         ): Intent =
             Intent(context, VpnGrantTrampolineActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .apply {
                     if (targetNetworkName != null) {
                         putExtra(EXTRA_TARGET_NETWORK_NAME, targetNetworkName)
+                    }
+                    if (openLogsOnFailure) {
+                        putExtra(EXTRA_OPEN_LOGS_ON_FAILURE, true)
                     }
                 }
     }

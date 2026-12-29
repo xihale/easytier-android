@@ -873,6 +873,7 @@
     <string name="vpn_alert_channel_name">Connection errors</string>
     <string name="vpn_alert_channel_desc">Errors that require attention, such as VPN setup failures</string>
     <string name="vpn_alert_title">EasyTier VPN setup failed</string>
+    <string name="vpn_alert_action_logs">Diagnostic logs</string>
     <string name="vpn_alert_reason_permission_or_conflict">VPN permission may have been revoked or another VPN is currently active. Tap to authorize and retry.</string>
     <string name="vpn_alert_reason_engine_attach_failed">Could not connect the VPN interface to the EasyTier engine. Tap to retry, or check Diagnostic logs for details.</string>
     <string name="vpn_alert_reason_unknown">An unexpected error stopped VPN setup. Tap to retry, or check Diagnostic logs for details.</string>
