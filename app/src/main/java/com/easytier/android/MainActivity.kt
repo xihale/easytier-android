@@ -57,10 +57,13 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
@@ -89,11 +92,13 @@ import com.easytier.android.ui.screens.editor.EDITOR_TAB_ADVANCED
 import com.easytier.android.ui.screens.editor.NetworkEditorScreen
 import com.easytier.android.ui.screens.networks.DirectImportReviewReason
 import com.easytier.android.ui.screens.networks.NetworksScreen
+import com.easytier.android.ui.screens.security.AppLockGateScreen
 import com.easytier.android.ui.screens.settings.AutoTunnelSettingsScreen
 import com.easytier.android.ui.screens.settings.AutomationSettingsScreen
 import com.easytier.android.ui.screens.settings.ClashHelpScreen
 import com.easytier.android.ui.screens.settings.DiagnosticLogsScreen
 import com.easytier.android.ui.screens.settings.DnsSettingsScreen
+import com.easytier.android.ui.screens.settings.SecuritySettingsScreen
 import com.easytier.android.ui.screens.settings.SettingsScreen
 import com.easytier.android.ui.screens.settings.SleepSettingsScreen
 import com.easytier.android.ui.screens.settings.SplitTunnelSettingsScreen
@@ -103,6 +108,9 @@ import com.easytier.android.ui.screens.toml.TomlImportAction
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
+import com.easytier.android.util.BiometricSecretGuard
+import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.SecureWindowController
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -119,6 +127,7 @@ class MainActivity : FragmentActivity() {
     private val exportDraftHolder: ExportDraftHolderViewModel by lazy {
         ViewModelProvider(this)[ExportDraftHolderViewModel::class.java]
     }
+    private val globalSecureWindowToken = Any()
     private var externalImportValidationJob: Job? = null
 
     @VisibleForTesting
@@ -132,14 +141,35 @@ class MainActivity : FragmentActivity() {
             handleExternalImportIntent(intent)
         }
         val container = (application as EasyTierApp).container
-        // 初始设置快照（内存快照或轻量缓存）：避免主线程阻塞 DataStore I/O，首帧不闪主题
+        // 初始设置快照（内存快照或轻量缓存）：避免主线程阻塞 DataStore I/O，首帧不闪主题与隐私窗口
         val initialSettings = container.settingsRepository.initialSettings()
+        if (initialSettings.screenProtectionEnabled ||
+            (initialSettings.appLockEnabled && BiometricSecretGuard.isDeviceSecure(this))
+        ) {
+            SecureWindowController.acquire(window, globalSecureWindowToken)
+        }
         setContent {
             val themeMode by remember(container) {
                 container.settingsRepository.settings
                     .map { it.themeMode }
                     .distinctUntilChanged()
             }.collectAsStateWithLifecycle(initialValue = initialSettings.themeMode)
+            val screenProtectionEnabled by remember(container) {
+                container.settingsRepository.settings
+                    .map { it.screenProtectionEnabled }
+                    .distinctUntilChanged()
+            }.collectAsStateWithLifecycle(initialValue = initialSettings.screenProtectionEnabled)
+            val isLocked by container.appLockManager.isLocked.collectAsStateWithLifecycle()
+            var hasUnlockedInComposition by remember { mutableStateOf(!isLocked) }
+            LaunchedEffect(isLocked) {
+                if (!isLocked) {
+                    hasUnlockedInComposition = true
+                }
+            }
+            GlobalSecureWindowEffect(
+                enabled = screenProtectionEnabled || isLocked,
+                token = globalSecureWindowToken,
+            )
             val dark =
                 when (themeMode) {
                     "light" -> false
@@ -155,12 +185,39 @@ class MainActivity : FragmentActivity() {
                 )
             }
             EasyTierTheme(darkTheme = dark) {
-                EasyTierAppNavHost(
-                    container = container,
-                    exportDraftHolder = exportDraftHolder,
-                )
+                Box(modifier = Modifier.fillMaxSize()) {
+                    if (!isLocked || hasUnlockedInComposition) {
+                        Box(
+                            modifier =
+                                Modifier
+                                    .fillMaxSize()
+                                    .alpha(if (isLocked) 0f else 1f)
+                                    .semantics {
+                                        if (isLocked) {
+                                            hideFromAccessibility()
+                                        }
+                                    },
+                        ) {
+                            EasyTierAppNavHost(
+                                container = container,
+                                exportDraftHolder = exportDraftHolder,
+                                isLocked = isLocked,
+                            )
+                        }
+                    }
+                    if (isLocked) {
+                        AppLockGateScreen(
+                            onUnlockSuccess = { container.appLockManager.onUnlocked() },
+                        )
+                    }
+                }
             }
         }
+    }
+
+    override fun onDestroy() {
+        SecureWindowController.release(window, globalSecureWindowToken)
+        super.onDestroy()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -235,6 +292,7 @@ internal const val TOP_LEVEL_SHELL_ROUTE = "main_tabs"
 private val TOP_LEVEL_ROUTES = setOf("networks", "status", "settings")
 private val LIVE_TELEMETRY_ROUTES = setOf("networks", "status")
 internal const val AUTO_TUNNEL_SETTINGS_ROUTE = "settings/auto_tunnel"
+internal const val SECURITY_SETTINGS_ROUTE = "settings/security"
 internal const val DIAGNOSTIC_LOGS_ROUTE = "settings/logs"
 internal const val ACTION_OPEN_DIAGNOSTIC_LOGS = "com.easytier.android.internal.OPEN_DIAGNOSTIC_LOGS"
 
@@ -468,6 +526,7 @@ internal fun EasyTierAppNavHost(
     rootNavController: NavHostController = rememberNavController(),
     tabsNavController: NavHostController = rememberNavController(),
     onLiveTelemetryActiveChanged: (Boolean) -> Unit = container.engine::setLiveTelemetryActive,
+    isLocked: Boolean = false,
 ) {
     val rootBackStack by rootNavController.currentBackStackEntryAsState()
     val tabsBackStack by tabsNavController.currentBackStackEntryAsState()
@@ -479,16 +538,18 @@ internal fun EasyTierAppNavHost(
     val requestNotificationPermission = rememberFirstStartNotificationRequester(container.settingsRepository)
     var pendingDeferredSaveNetworkId by rememberSaveable { mutableStateOf<String?>(null) }
 
-    LaunchedEffect(container, outerRoute, activeTopLevelRoute) {
+    LaunchedEffect(container, outerRoute, activeTopLevelRoute, isLocked) {
         onLiveTelemetryActiveChanged(
-            isLiveTelemetryActive(
-                outerRoute = outerRoute,
-                activeTopLevelRoute = activeTopLevelRoute,
-            ),
+            !isLocked &&
+                isLiveTelemetryActive(
+                    outerRoute = outerRoute,
+                    activeTopLevelRoute = activeTopLevelRoute,
+                ),
         )
     }
 
-    LaunchedEffect(pendingTilePreferencesRoute?.requestId) {
+    LaunchedEffect(isLocked, pendingTilePreferencesRoute?.requestId) {
+        if (isLocked) return@LaunchedEffect
         val pending = pendingTilePreferencesRoute ?: return@LaunchedEffect
         val route = exportDraftHolder.consumeTilePreferencesRoute(pending.requestId) ?: return@LaunchedEffect
         rootNavController.navigate(route) {
@@ -496,7 +557,8 @@ internal fun EasyTierAppNavHost(
         }
     }
 
-    LaunchedEffect(pendingExternalImport?.requestId) {
+    LaunchedEffect(isLocked, pendingExternalImport?.requestId) {
+        if (isLocked) return@LaunchedEffect
         val pending = pendingExternalImport ?: return@LaunchedEffect
         when (pending.payload) {
             is ExternalImportPayload.UrlPayload -> {
@@ -632,6 +694,11 @@ internal fun EasyTierAppNavHost(
         composable("settings/sleep") {
             SubpageContainer {
                 SleepSettingsScreen(onBack = { rootNavController.popBackStack() })
+            }
+        }
+        composable(SECURITY_SETTINGS_ROUTE) {
+            SubpageContainer {
+                SecuritySettingsScreen(onBack = { rootNavController.popBackStack() })
             }
         }
         composable(DIAGNOSTIC_LOGS_ROUTE) {
@@ -988,6 +1055,7 @@ private fun TopLevelTabShell(
                     onOpenClashHelp = { rootNavController.navigate("settings/clash") },
                     onOpenAutomation = { rootNavController.navigate("settings/automation") },
                     onOpenSleep = { rootNavController.navigate("settings/sleep") },
+                    onOpenSecurity = { rootNavController.navigate(SECURITY_SETTINGS_ROUTE) },
                     onOpenTomlIo = {
                         exportDraftHolder.clearPendingDraft()
                         exportDraftHolder.clearPendingExportNetworkIds()

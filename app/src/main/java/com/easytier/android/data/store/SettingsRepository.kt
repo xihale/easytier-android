@@ -67,6 +67,18 @@ enum class NetworkSortMode(
     }
 }
 
+/** 应用锁后台宽限时长常量（秒）。 */
+object AppLockTimeout {
+    const val IMMEDIATE_SEC = 0
+    const val THIRTY_SEC = 30
+    const val DEFAULT_SEC = 60
+    const val FIVE_MIN_SEC = 300
+
+    val SUPPORTED_SECONDS = setOf(IMMEDIATE_SEC, THIRTY_SEC, DEFAULT_SEC, FIVE_MIN_SEC)
+
+    fun sanitize(seconds: Int?): Int = if (seconds != null && seconds in SUPPORTED_SECONDS) seconds else DEFAULT_SEC
+}
+
 /** 应用设置。 */
 data class AppSettings(
     val themeMode: String = "system", // system | light | dark
@@ -78,6 +90,10 @@ data class AppSettings(
     val allowLanAccess: Boolean = false,
     val autoStartOnBoot: Boolean = false,
     val allowAutomationIntents: Boolean = false,
+    val appLockEnabled: Boolean = false,
+    val appLockTimeoutSec: Int = AppLockTimeout.DEFAULT_SEC,
+    val lockQuickControls: Boolean = false,
+    val screenProtectionEnabled: Boolean = false,
     val serviceDesiredRunning: Boolean = false,
     val notificationPermissionPrompted: Boolean = false,
     val batteryOptimizationPrompted: Boolean = false,
@@ -172,6 +188,10 @@ class SettingsRepository(
         val ALLOW_LAN_ACCESS = booleanPreferencesKey("allow_lan_access")
         val AUTO_START = booleanPreferencesKey("auto_start_on_boot")
         val ALLOW_AUTOMATION_INTENTS = booleanPreferencesKey("allow_automation_intents")
+        val APP_LOCK_ENABLED = booleanPreferencesKey("app_lock_enabled")
+        val APP_LOCK_TIMEOUT_SEC = intPreferencesKey("app_lock_timeout_sec")
+        val LOCK_QUICK_CONTROLS = booleanPreferencesKey("lock_quick_controls")
+        val SCREEN_PROTECTION_ENABLED = booleanPreferencesKey("screen_protection_enabled")
         val SERVICE_DESIRED_RUNNING = booleanPreferencesKey("service_desired_running")
         val NOTIFICATION_PERMISSION_PROMPTED = booleanPreferencesKey("notification_permission_prompted")
         val BATTERY_OPTIMIZATION_PROMPTED = booleanPreferencesKey("battery_optimization_prompted")
@@ -252,6 +272,10 @@ class SettingsRepository(
                         allowLanAccess = p[Keys.ALLOW_LAN_ACCESS] ?: false,
                         autoStartOnBoot = p[Keys.AUTO_START] ?: false,
                         allowAutomationIntents = p[Keys.ALLOW_AUTOMATION_INTENTS] ?: false,
+                        appLockEnabled = p[Keys.APP_LOCK_ENABLED] ?: false,
+                        appLockTimeoutSec = AppLockTimeout.sanitize(p[Keys.APP_LOCK_TIMEOUT_SEC]),
+                        lockQuickControls = p[Keys.LOCK_QUICK_CONTROLS] ?: false,
+                        screenProtectionEnabled = p[Keys.SCREEN_PROTECTION_ENABLED] ?: false,
                         serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
                         notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
                         batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
@@ -306,8 +330,24 @@ class SettingsRepository(
                     synchronized(bootCacheLock) {
                         if (!disableBootCacheSyncForTest) {
                             cachedBootThemeMode = snapshot.themeMode
+                            cachedBootAppLockEnabled = snapshot.appLockEnabled
+                            cachedBootScreenProtectionEnabled = snapshot.screenProtectionEnabled
+                            val editor = bootPrefs.edit()
+                            var dirty = false
                             if (bootPrefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) != snapshot.themeMode) {
-                                bootPrefs.edit().putString(BOOT_THEME_KEY, snapshot.themeMode).apply()
+                                editor.putString(BOOT_THEME_KEY, snapshot.themeMode)
+                                dirty = true
+                            }
+                            if (bootPrefs.getBoolean(BOOT_APP_LOCK_ENABLED_KEY, false) != snapshot.appLockEnabled) {
+                                editor.putBoolean(BOOT_APP_LOCK_ENABLED_KEY, snapshot.appLockEnabled)
+                                dirty = true
+                            }
+                            if (bootPrefs.getBoolean(BOOT_SCREEN_PROTECTION_KEY, false) != snapshot.screenProtectionEnabled) {
+                                editor.putBoolean(BOOT_SCREEN_PROTECTION_KEY, snapshot.screenProtectionEnabled)
+                                dirty = true
+                            }
+                            if (dirty) {
+                                editor.apply()
                             }
                         }
                     }
@@ -322,6 +362,8 @@ class SettingsRepository(
     fun initialSettings(): AppSettings =
         latestSnapshot ?: AppSettings(
             themeMode = cachedBootThemeMode ?: DEFAULT_THEME_MODE,
+            appLockEnabled = cachedBootAppLockEnabled ?: false,
+            screenProtectionEnabled = cachedBootScreenProtectionEnabled ?: false,
         )
 
     suspend fun setVpnEnabled(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ENABLE_VPN] = enabled }
@@ -391,6 +433,45 @@ class SettingsRepository(
     suspend fun setAutoStart(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.AUTO_START] = enabled }
 
     suspend fun setAllowAutomationIntents(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_AUTOMATION_INTENTS] = enabled }
+
+    suspend fun setAppLockEnabled(enabled: Boolean) {
+        synchronized(bootCacheLock) {
+            if (!disableBootCacheSyncForTest) {
+                cachedBootAppLockEnabled = enabled
+            }
+        }
+        withContext(ioDispatcher) {
+            synchronized(bootCacheLock) {
+                if (!disableBootCacheSyncForTest) {
+                    bootPrefs.edit().putBoolean(BOOT_APP_LOCK_ENABLED_KEY, enabled).apply()
+                }
+            }
+        }
+        context.settingsDataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setAppLockTimeoutSec(seconds: Int) =
+        context.settingsDataStore.edit {
+            it[Keys.APP_LOCK_TIMEOUT_SEC] = AppLockTimeout.sanitize(seconds)
+        }
+
+    suspend fun setLockQuickControls(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.LOCK_QUICK_CONTROLS] = enabled }
+
+    suspend fun setScreenProtectionEnabled(enabled: Boolean) {
+        synchronized(bootCacheLock) {
+            if (!disableBootCacheSyncForTest) {
+                cachedBootScreenProtectionEnabled = enabled
+            }
+        }
+        withContext(ioDispatcher) {
+            synchronized(bootCacheLock) {
+                if (!disableBootCacheSyncForTest) {
+                    bootPrefs.edit().putBoolean(BOOT_SCREEN_PROTECTION_KEY, enabled).apply()
+                }
+            }
+        }
+        context.settingsDataStore.edit { it[Keys.SCREEN_PROTECTION_ENABLED] = enabled }
+    }
 
     override suspend fun setServiceDesiredRunning(running: Boolean) {
         context.settingsDataStore.edit { it[Keys.SERVICE_DESIRED_RUNNING] = running }
@@ -581,6 +662,8 @@ class SettingsRepository(
     companion object {
         internal const val BOOT_PREFS_NAME = "settings_boot_cache"
         internal const val BOOT_THEME_KEY = "theme_mode"
+        internal const val BOOT_APP_LOCK_ENABLED_KEY = "app_lock_enabled"
+        internal const val BOOT_SCREEN_PROTECTION_KEY = "screen_protection_enabled"
         private const val DEFAULT_THEME_MODE = "system"
 
         private val bootCacheLock = Any()
@@ -589,40 +672,65 @@ class SettingsRepository(
         private var cachedBootThemeMode: String? = null
 
         @Volatile
+        private var cachedBootAppLockEnabled: Boolean? = null
+
+        @Volatile
+        private var cachedBootScreenProtectionEnabled: Boolean? = null
+
+        @Volatile
         internal var disableBootCacheSyncForTest: Boolean = false
 
         /**
-         * 在 IO 线程预热主题模式缓存，避免主线程首帧读取 SharedPreferences 触发磁盘 I/O。
+         * 在 IO 线程预热主题模式与安全锁首帧缓存，避免主线程首帧读取 SharedPreferences 触发磁盘 I/O。
          */
         fun preloadBootTheme(context: Context) {
             if (disableBootCacheSyncForTest) return
-            val theme = readBootTheme(context)
+            val prefs =
+                context.applicationContext
+                    .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            val theme = prefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) ?: DEFAULT_THEME_MODE
+            val appLock = prefs.getBoolean(BOOT_APP_LOCK_ENABLED_KEY, false)
+            val screenProtection = prefs.getBoolean(BOOT_SCREEN_PROTECTION_KEY, false)
             synchronized(bootCacheLock) {
-                if (!disableBootCacheSyncForTest && cachedBootThemeMode == null) {
-                    cachedBootThemeMode = theme
+                if (!disableBootCacheSyncForTest) {
+                    if (cachedBootThemeMode == null) {
+                        cachedBootThemeMode = theme
+                    }
+                    if (cachedBootAppLockEnabled == null) {
+                        cachedBootAppLockEnabled = appLock
+                    }
+                    if (cachedBootScreenProtectionEnabled == null) {
+                        cachedBootScreenProtectionEnabled = screenProtection
+                    }
                 }
             }
         }
 
         internal fun preloadBootThemeForTest(context: Context) {
-            val theme = readBootTheme(context)
+            val prefs =
+                context.applicationContext
+                    .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+            val theme = prefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) ?: DEFAULT_THEME_MODE
+            val appLock = prefs.getBoolean(BOOT_APP_LOCK_ENABLED_KEY, false)
+            val screenProtection = prefs.getBoolean(BOOT_SCREEN_PROTECTION_KEY, false)
             synchronized(bootCacheLock) {
                 if (cachedBootThemeMode == null) {
                     cachedBootThemeMode = theme
                 }
+                if (cachedBootAppLockEnabled == null) {
+                    cachedBootAppLockEnabled = appLock
+                }
+                if (cachedBootScreenProtectionEnabled == null) {
+                    cachedBootScreenProtectionEnabled = screenProtection
+                }
             }
-        }
-
-        private fun readBootTheme(context: Context): String {
-            val prefs =
-                context.applicationContext
-                    .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
-            return prefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) ?: DEFAULT_THEME_MODE
         }
 
         internal fun clearBootThemeCacheForTest() {
             synchronized(bootCacheLock) {
                 cachedBootThemeMode = null
+                cachedBootAppLockEnabled = null
+                cachedBootScreenProtectionEnabled = null
             }
         }
     }
