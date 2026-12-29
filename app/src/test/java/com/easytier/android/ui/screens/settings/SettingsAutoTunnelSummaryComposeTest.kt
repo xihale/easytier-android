@@ -13,6 +13,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.core.vpn.WifiLocationPermissionState
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.ui.theme.EasyTierTheme
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -29,6 +31,13 @@ import java.util.concurrent.atomic.AtomicReference
 class SettingsAutoTunnelSummaryComposeTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    private val enabledNetwork =
+        SavedNetwork(
+            id = "settings-summary-net",
+            enabled = true,
+            config = NetworkConfig(networkName = "summary-net"),
+        )
 
     private class TestLifecycleOwner(
         initialState: Lifecycle.State = Lifecycle.State.STARTED,
@@ -47,12 +56,19 @@ class SettingsAutoTunnelSummaryComposeTest {
     fun `SettingsScreen reports degraded auto-tunnel subtitle until readiness is GRANTED and refreshes on ON_RESUME`() {
         val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
         val repo = app.container.settingsRepository
+        val netRepo = app.container.networksRepository
         val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
         val readinessRef = AtomicReference(WifiLocationPermissionState.DENIED)
 
         val expectedTrustedCount =
             runBlocking {
+                netRepo.save(enabledNetwork)
+                withTimeout(15_000L) {
+                    netRepo.networks.first { list -> list.any { it.id == enabledNetwork.id && it.enabled } }
+                }
                 repo.setAutoTunnelEnabled(true)
+                repo.setAutoTunnelOnUntrustedWifi(true)
+                repo.setAutoTunnelOnMobileData(true)
                 repo.addTrustedWifiSsid("Home_WiFi")
                 withTimeout(15_000L) {
                     repo.settings.first { it.autoTunnelEnabled && "Home_WiFi" in it.trustedWifiSsids }
@@ -113,10 +129,89 @@ class SettingsAutoTunnelSummaryComposeTest {
             composeRule.onNodeWithText(grantedSubtitle).assertIsDisplayed()
         } finally {
             runBlocking {
+                netRepo.delete(enabledNetwork.id)
                 repo.setAutoTunnelEnabled(false)
                 repo.removeTrustedWifiSsid("Home_WiFi")
                 withTimeout(15_000L) {
                     repo.settings.first { !it.autoTunnelEnabled && "Home_WiFi" !in it.trustedWifiSsids }
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `SettingsScreen reports empty-network and empty-trigger auto-tunnel summaries instead of Watching`() {
+        val app = ApplicationProvider.getApplicationContext<EasyTierApp>()
+        val repo = app.container.settingsRepository
+        val netRepo = app.container.networksRepository
+        val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
+
+        runBlocking {
+            for (net in netRepo.networks.first()) {
+                netRepo.delete(net.id)
+            }
+            withTimeout(15_000L) {
+                netRepo.networks.first { it.isEmpty() }
+            }
+            repo.setAutoTunnelEnabled(true)
+            repo.setAutoTunnelOnUntrustedWifi(true)
+            repo.setAutoTunnelOnMobileData(true)
+            repo.setAutoTunnelOnEthernet(false)
+            withTimeout(15_000L) {
+                repo.settings.first { it.autoTunnelEnabled && it.autoTunnelOnUntrustedWifi }
+            }
+        }
+
+        try {
+            composeRule.setContent {
+                EasyTierTheme {
+                    CompositionLocalProvider(LocalLifecycleOwner provides lifecycleOwner) {
+                        SettingsScreen(
+                            readWifiReadinessState = { WifiLocationPermissionState.GRANTED },
+                        )
+                    }
+                }
+            }
+
+            // 1. Zero enabled networks -> no-network summary.
+            val noNetworkSubtitle = app.getString(R.string.settings_auto_tunnel_summary_on_no_network)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(noNetworkSubtitle).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(noNetworkSubtitle).assertIsDisplayed()
+
+            // 2. Enabled network present, all triggers disabled -> no-triggers summary.
+            runBlocking {
+                netRepo.save(enabledNetwork)
+                repo.setAutoTunnelOnUntrustedWifi(false)
+                repo.setAutoTunnelOnMobileData(false)
+                repo.setAutoTunnelOnEthernet(false)
+                withTimeout(15_000L) {
+                    netRepo.networks.first { list -> list.any { it.enabled } }
+                }
+                withTimeout(15_000L) {
+                    repo.settings.first {
+                        !it.autoTunnelOnUntrustedWifi &&
+                            !it.autoTunnelOnMobileData &&
+                            !it.autoTunnelOnEthernet
+                    }
+                }
+            }
+
+            val noTriggersSubtitle = app.getString(R.string.settings_auto_tunnel_summary_on_no_triggers)
+            composeRule.waitUntil(timeoutMillis = 5_000L) {
+                composeRule.onAllNodesWithText(noTriggersSubtitle).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(noTriggersSubtitle).assertIsDisplayed()
+        } finally {
+            runBlocking {
+                netRepo.delete(enabledNetwork.id)
+                repo.setAutoTunnelEnabled(false)
+                repo.setAutoTunnelOnUntrustedWifi(true)
+                repo.setAutoTunnelOnMobileData(true)
+                repo.setAutoTunnelOnEthernet(false)
+                withTimeout(15_000L) {
+                    repo.settings.first { !it.autoTunnelEnabled && it.autoTunnelOnUntrustedWifi }
                 }
             }
         }

@@ -271,4 +271,36 @@ class AutoTunnelServicePipelineTest {
             watchingNotificationTextRes(WifiLocationPermissionState.DENIED),
         )
     }
+
+    @Test
+    fun `watchingNotificationTextRes maps unified AutoTunnelReadiness states including empty config blockers`() {
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_watching,
+            watchingNotificationTextRes(AutoTunnelReadiness.WATCHING),
+        )
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_location_off,
+            watchingNotificationTextRes(AutoTunnelReadiness.LOCATION_SERVICES_OFF),
+        )
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_foreground_only,
+            watchingNotificationTextRes(AutoTunnelReadiness.FOREGROUND_ONLY),
+        )
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_transport_only,
+            watchingNotificationTextRes(AutoTunnelReadiness.DENIED),
+        )
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_no_network,
+            watchingNotificationTextRes(AutoTunnelReadiness.NO_ENABLED_NETWORK),
+        )
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_no_triggers,
+            watchingNotificationTextRes(AutoTunnelReadiness.NO_TRIGGERS_ENABLED),
+        )
+        assertEquals(
+            com.easytier.android.R.string.auto_tunnel_notification_stopping,
+            watchingNotificationTextRes(AutoTunnelReadiness.OFF),
+        )
+    }
 }

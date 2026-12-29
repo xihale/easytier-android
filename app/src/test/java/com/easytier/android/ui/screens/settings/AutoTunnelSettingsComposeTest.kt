@@ -534,6 +534,64 @@ class AutoTunnelSettingsComposeTest {
     }
 
     @Test
+    fun `empty enabled networks and empty triggers show non-watching subtitles instead of Watching`() {
+        var settings by mutableStateOf(
+            AppSettings(
+                autoTunnelEnabled = true,
+                autoTunnelOnUntrustedWifi = true,
+                autoTunnelOnMobileData = true,
+                autoTunnelOnEthernet = false,
+            ),
+        )
+        var enabledNetworkCount by mutableStateOf(0)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings = settings,
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = null,
+                    enabledNetworkCount = enabledNetworkCount,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // 0 enabled networks -> no-network subtitle, never Watching.
+        composeRule
+            .onNodeWithText("No network selected · Auto-tunnel cannot connect")
+            .assertIsDisplayed()
+
+        // >=1 enabled network but all triggers disabled -> no-triggers subtitle, never Watching.
+        composeRule.runOnIdle {
+            enabledNetworkCount = 1
+            settings =
+                settings.copy(
+                    autoTunnelOnUntrustedWifi = false,
+                    autoTunnelOnMobileData = false,
+                    autoTunnelOnEthernet = false,
+                )
+        }
+        composeRule.waitForIdle()
+        composeRule
+            .onNodeWithText("No network triggers enabled · Auto-tunnel is idle")
+            .assertIsDisplayed()
+    }
+
+    @Test
     fun `add current wifi when location services are off shows location-off snackbar with direct settings action`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val lifecycleOwner = TestLifecycleOwner(Lifecycle.State.STARTED)
