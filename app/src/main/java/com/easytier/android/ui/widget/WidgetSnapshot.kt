@@ -4,7 +4,6 @@ import com.easytier.android.EasyTierApp
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.SavedNetwork
-import kotlinx.coroutines.flow.first
 
 internal enum class WidgetStatus {
     NO_NETWORK,
@@ -157,7 +156,7 @@ internal suspend fun loadWidgetSnapshot(app: EasyTierApp): WidgetSnapshot =
  */
 internal suspend fun readWidgetSnapshot(app: EasyTierApp): WidgetSnapshot {
     val container = app.container
-    val savedNetworks = container.networksRepository.networks.first()
+    val savedNetworks = container.networksRepository.getAll()
     val runtime =
         if (container.isVpnControllerInitialized) {
             val controller = container.vpnController
