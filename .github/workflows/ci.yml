@@ -76,6 +76,9 @@ jobs:
       - name: Test Gradle cache pruning script
         run: bash .github/scripts/test_prune_gradle_caches.sh
 
+      - name: Test patch verification script
+        run: bash .github/scripts/test_verify_patches.sh
+
       - name: Verify workflow action SHA pins
         run: bash .github/scripts/check_action_pins.sh
 
