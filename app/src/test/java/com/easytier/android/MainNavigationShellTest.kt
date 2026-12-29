@@ -2,6 +2,7 @@ package com.easytier.android
 
 import android.content.Context
 import android.net.Uri
+import android.os.Looper
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -29,6 +30,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -52,6 +54,7 @@ class MainNavigationShellTest {
         assertFalse(isSubPageRoute("settings"))
 
         assertTrue(isSubPageRoute("editor/{networkId}"))
+        assertTrue(isSubPageRoute("editor/{networkId}?tab={tab}&focus={focus}"))
         assertTrue(isSubPageRoute("editor/new"))
         assertTrue(isSubPageRoute("toml_io?mode={mode}&networkId={networkId}&locked={locked}"))
         assertTrue(isSubPageRoute("settings/dns"))
@@ -68,6 +71,7 @@ class MainNavigationShellTest {
         assertFalse(isLiveTelemetryActive(TOP_LEVEL_SHELL_ROUTE, null))
         assertFalse(isLiveTelemetryActive("settings/logs", "status"))
         assertFalse(isLiveTelemetryActive("editor/{networkId}", "networks"))
+        assertFalse(isLiveTelemetryActive("editor/{networkId}?tab={tab}&focus={focus}", "networks"))
         assertFalse(isLiveTelemetryActive("toml_io?mode={mode}&networkId={networkId}&locked={locked}", "networks"))
         assertFalse(isLiveTelemetryActive(null, "networks"))
     }
@@ -294,5 +298,78 @@ class MainNavigationShellTest {
         composeRule.onAllNodesWithText(searchPlaceholder).assertCountEquals(0)
         assertEquals(TOP_LEVEL_SHELL_ROUTE, rootNavController.currentDestination?.route)
         assertEquals("networks", tabsNavController.currentDestination?.route)
+    }
+
+    @Test
+    fun `dns settings Magic DNS banner deep-links editor to AdvancedTab with MagicDnsControl visible`() {
+        val container = app.container
+        val saved =
+            NetworksRepository
+                .newNetwork(
+                    NetworkConfig(
+                        networkName = "magic-dns-target",
+                        publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
+                        enableMagicDns = false,
+                    ),
+                ).copy(enabled = true)
+        runBlocking {
+            container.networksRepository.getAll().forEach { container.networksRepository.delete(it.id) }
+            container.networksRepository.save(saved)
+        }
+
+        try {
+            val exportDraftHolder = ExportDraftHolderViewModel()
+            lateinit var rootNavController: NavHostController
+            lateinit var tabsNavController: NavHostController
+
+            composeRule.setContent {
+                rootNavController = rememberNavController()
+                tabsNavController = rememberNavController()
+                EasyTierTheme {
+                    EasyTierAppNavHost(
+                        container = container,
+                        exportDraftHolder = exportDraftHolder,
+                        rootNavController = rootNavController,
+                        tabsNavController = tabsNavController,
+                    )
+                }
+            }
+
+            composeRule.waitForIdle()
+            composeRule.runOnIdle {
+                rootNavController.navigate("settings/dns")
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                composeRule
+                    .onAllNodesWithText(context.getString(R.string.dns_magic_status_action_enable))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+
+            composeRule
+                .onNodeWithText(context.getString(R.string.dns_magic_status_action_enable))
+                .performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                composeRule
+                    .onAllNodesWithText(context.getString(R.string.flag_magic_dns))
+                    .fetchSemanticsNodes()
+                    .isNotEmpty()
+            }
+
+            assertEquals(
+                "editor/{networkId}?tab={tab}&focus={focus}",
+                rootNavController.currentDestination?.route,
+            )
+            assertEquals(1, rootNavController.currentBackStackEntry?.arguments?.getInt("tab"))
+            assertEquals("magic_dns", rootNavController.currentBackStackEntry?.arguments?.getString("focus"))
+            composeRule.onNodeWithText(context.getString(R.string.flag_magic_dns)).assertIsDisplayed()
+            composeRule.onNodeWithText(context.getString(R.string.flag_magic_dns_subtitle)).assertIsDisplayed()
+        } finally {
+            runBlocking {
+                container.networksRepository.delete(saved.id)
+            }
+        }
     }
 }
