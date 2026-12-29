@@ -681,7 +681,8 @@
     <string name="clash_help_import_intro">粘贴至 Clash 覆写（置于 MATCH 规则前），将虚拟网段与 Magic DNS 分流至本机 SOCKS5：</string>
     <string name="clash_help_intro_note">IP 规则取自运行实例的路由：需先启动网络拿到路由 IP，才会生成对应的 IP-CIDR 规则；未启动时片段只有 SOCKS5 代理声明。</string>
     <string name="clash_help_copied_snippet">已复制路由片段</string>
-    <string name="clash_help_socks5_off_hint">SOCKS5 监听未开启：先在「设置 → SOCKS5」打开，片段端口才会对应实际监听。</string>
+    <string name="clash_help_panel_proxies_rules">代理与规则</string>
+    <string name="clash_help_socks5_off_hint">SOCKS5 监听未开启，开启后片段端口才会对应实际监听。</string>
     <string name="clash_help_no_cidr_hint">未检测到虚拟网段：启动一个网络，或为网络配置虚拟 IP / 代理网段后，此片段会实时更新。</string>
     <string name="clash_help_section_loop">防止回环</string>
     <string name="clash_help_loop_plan_a_title">分应用排除</string>
@@ -689,6 +690,7 @@
     <string name="clash_help_loop_plan_a">在 Clash「分应用代理」中排除 EasyTier，保证底层打洞流量直连。</string>
     <string name="clash_help_loop_plan_b_title">端点直连规则</string>
     <string name="clash_help_loop_plan_b">或将以下节点端点置于 rules 顶部直连：</string>
+    <string name="clash_help_panel_direct_rules">直连规则</string>
     <string name="clash_help_copied_rules">已复制直连规则</string>
     <string name="clash_help_section_background">后台常驻</string>
     <string name="clash_help_battery_title">电池优化白名单</string>
