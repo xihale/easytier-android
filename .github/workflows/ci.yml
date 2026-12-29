@@ -25,6 +25,7 @@ concurrency:
 jobs:
   changes:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code_changed: ${{ steps.filter.outputs.code_changed }}
     steps:
@@ -47,6 +48,7 @@ jobs:
     needs: changes
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号且提交检查需完整历史
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -65,6 +67,9 @@ jobs:
       - name: Test release tag check script
         run: bash .github/scripts/test_check_release_tag.sh
 
+      - name: Test JNI tag immutability check script
+        run: bash .github/scripts/test_check_jni_tag_immutable.sh
+
       - name: Test code change detection script
         run: bash .github/scripts/test_detect_code_changes.sh
 
@@ -73,6 +78,9 @@ jobs:
 
       - name: Test Gradle cache pruning script
         run: bash .github/scripts/test_prune_gradle_caches.sh
+
+      - name: Test patch verification script
+        run: bash .github/scripts/test_verify_patches.sh
 
       - name: Test JNI lockfile PR script
         run: bash .github/scripts/test_update_jni_lockfile_pr.sh
@@ -127,6 +135,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -176,6 +185,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -225,6 +235,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -259,6 +270,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.code_changed == 'true' && github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       # fetch-depth: 0 拉全量历史和 tag，构建脚本用 git describe 派生版本号
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -295,6 +307,7 @@ jobs:
     needs: [changes, checks, unit-tests, lint-debug, release-check, debug-apk]
     if: always() && github.event_name != 'schedule'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Verify all CI jobs succeeded
         env:
@@ -346,7 +359,7 @@ jobs:
           fi
 
   prune-gradle-cache:
-    needs: [build]
+    needs: [unit-tests, lint-debug]
     if: >-
       always() &&
       github.ref == 'refs/heads/main' &&
@@ -354,10 +367,11 @@ jobs:
         github.event_name == 'schedule' ||
         (
           (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
-          needs.build.result == 'success'
+          (needs.unit-tests.result == 'success' || needs.lint-debug.result == 'success')
         )
       )
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: write
