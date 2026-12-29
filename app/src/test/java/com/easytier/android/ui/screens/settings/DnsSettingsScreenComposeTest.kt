@@ -96,7 +96,8 @@ class DnsSettingsScreenComposeTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText(resetLabel).assertIsEnabled()
 
-        // Tapping reset restores defaults, disables reset, and shows confirmation snackbar
+        // Tapping reset restores defaults, disables reset, and shows confirmation snackbar with Undo
+        val undoLabel = context.getString(R.string.common_undo)
         composeRule.onNodeWithText(resetLabel).performClick()
         composeRule.waitForIdle()
 
@@ -104,6 +105,81 @@ class DnsSettingsScreenComposeTest {
         assertEquals(DnsServers.DEFAULT_SERVERS, servers)
         composeRule.onNodeWithText(resetLabel).assertIsNotEnabled()
         composeRule.onNodeWithText(resetDoneMessage).assertIsDisplayed()
+        composeRule.onNodeWithText(undoLabel).assertIsDisplayed()
+    }
+
+    @Test
+    fun `deleting upstream DNS server shows undo snackbar and restores exact previous order`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val initialServers =
+            listOf(
+                "tls://223.5.5.5:853",
+                "https://1.1.1.1/dns-query",
+                "udp://8.8.8.8:53",
+            )
+        val targetServer = initialServers[1]
+        var servers by mutableStateOf(initialServers)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DnsSettingsContent(
+                    dnsServers = servers,
+                    onSetDnsServers = { servers = it },
+                    onResetDnsServers = { servers = DnsServers.DEFAULT_SERVERS },
+                    onBack = {},
+                )
+            }
+        }
+
+        val deleteCd = context.getString(R.string.common_delete_item, targetServer)
+        val deletedMsg = context.getString(R.string.dns_deleted_snackbar, targetServer)
+        val undoLabel = context.getString(R.string.common_undo)
+
+        composeRule.onNodeWithContentDescription(deleteCd).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf(initialServers[0], initialServers[2]), servers)
+        composeRule.onNodeWithText(deletedMsg).assertIsDisplayed()
+        composeRule.onNodeWithText(undoLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(initialServers, servers)
+    }
+
+    @Test
+    fun `resetting upstream DNS servers to defaults supports undo snackbar restoring prior list`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val resetLabel = context.getString(R.string.dns_reset_default)
+        val resetDoneMessage = context.getString(R.string.dns_reset_done)
+        val undoLabel = context.getString(R.string.common_undo)
+        val customServers =
+            listOf(
+                "https://1.1.1.1/dns-query",
+                "udp://9.9.9.9:53",
+            )
+        var servers by mutableStateOf(customServers)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                DnsSettingsContent(
+                    dnsServers = servers,
+                    onSetDnsServers = { servers = it },
+                    onResetDnsServers = { servers = DnsServers.DEFAULT_SERVERS },
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(resetLabel).assertIsEnabled().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(DnsServers.DEFAULT_SERVERS, servers)
+        composeRule.onNodeWithText(resetDoneMessage).assertIsDisplayed()
+        composeRule.onNodeWithText(undoLabel).assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(customServers, servers)
+        composeRule.onNodeWithText(resetLabel).assertIsEnabled()
     }
 
     @Test
@@ -221,7 +297,7 @@ class DnsSettingsScreenComposeTest {
     }
 
     @Test
-    fun `deriveMagicDnsStatus derives no-enabled, inactive, and active states from enabled networks only`() {
+    fun `deriveMagicDnsStatus derives no-enabled, inactive, partial, and active states from enabled networks only`() {
         assertEquals(MagicDnsStatus.NoEnabledNetworks, deriveMagicDnsStatus(emptyList()))
 
         // Disabled networks with Magic DNS enabled must be ignored
@@ -257,16 +333,42 @@ class DnsSettingsScreenComposeTest {
             deriveMagicDnsStatus(listOf(enabledOff1, enabledOff2)),
         )
 
-        // At least one enabled network with Magic DNS on -> Active with counts
-        val enabledOn =
+        // Some enabled networks with Magic DNS on and 1 uncovered -> Partial with singleUncoveredNetworkId
+        val enabledOn1 =
             SavedNetwork(
                 id = "net-3",
                 config = NetworkConfig(networkName = "lab", enableMagicDns = true),
                 enabled = true,
             )
         assertEquals(
-            MagicDnsStatus.Active(activeCount = 1, enabledNetworkCount = 2),
-            deriveMagicDnsStatus(listOf(disabledWithMagic, enabledOff1, enabledOn)),
+            MagicDnsStatus.Partial(
+                activeCount = 1,
+                enabledNetworkCount = 2,
+                singleUncoveredNetworkId = "net-1",
+            ),
+            deriveMagicDnsStatus(listOf(disabledWithMagic, enabledOff1, enabledOn1)),
+        )
+
+        // Some enabled networks with Magic DNS on and 2+ uncovered -> Partial with singleUncoveredNetworkId == null
+        assertEquals(
+            MagicDnsStatus.Partial(
+                activeCount = 1,
+                enabledNetworkCount = 3,
+                singleUncoveredNetworkId = null,
+            ),
+            deriveMagicDnsStatus(listOf(disabledWithMagic, enabledOff1, enabledOff2, enabledOn1)),
+        )
+
+        // All enabled networks with Magic DNS on -> Active with counts
+        val enabledOn2 =
+            SavedNetwork(
+                id = "net-4",
+                config = NetworkConfig(networkName = "studio", enableMagicDns = true),
+                enabled = true,
+            )
+        assertEquals(
+            MagicDnsStatus.Active(activeCount = 2, enabledNetworkCount = 2),
+            deriveMagicDnsStatus(listOf(disabledWithMagic, enabledOn1, enabledOn2)),
         )
     }
 
@@ -275,6 +377,7 @@ class DnsSettingsScreenComposeTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val title = context.getString(R.string.dns_title)
         val inactiveTitle = context.getString(R.string.dns_magic_status_inactive_title)
+        val partialTitle = context.getString(R.string.dns_magic_status_partial_title)
         val noEnabledBody = context.getString(R.string.dns_magic_status_no_enabled_body)
         val inactiveBody = context.getString(R.string.dns_magic_status_inactive_body)
         val activeTitle = context.getString(R.string.dns_magic_status_active_title)
@@ -324,14 +427,43 @@ class DnsSettingsScreenComposeTest {
         composeRule.onNodeWithText(openNetworksAction).performClick()
         assertEquals(2, openNetworksClicks)
 
-        // Active state -> informational summary with active count, no inactive warning
-        status = MagicDnsStatus.Active(activeCount = 1, enabledNetworkCount = 2)
+        // Partial state with 1 uncovered network -> warning banner deep-links to that network's editor
+        status =
+            MagicDnsStatus.Partial(
+                activeCount = 1,
+                enabledNetworkCount = 2,
+                singleUncoveredNetworkId = "net-uncovered",
+            )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(partialTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.dns_magic_status_partial_body, 1, 2)).assertIsDisplayed()
+        composeRule.onNodeWithText(enableAction).performClick()
+        assertEquals("net-uncovered", openedEditorId)
+
+        // Partial state with 2+ uncovered networks -> warning banner opens Networks tab
+        status =
+            MagicDnsStatus.Partial(
+                activeCount = 1,
+                enabledNetworkCount = 3,
+                singleUncoveredNetworkId = null,
+            )
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(partialTitle).assertIsDisplayed()
+        composeRule.onNodeWithText(context.getString(R.string.dns_magic_status_partial_body, 1, 3)).assertIsDisplayed()
+        composeRule.onNodeWithText(openNetworksAction).performClick()
+        assertEquals(3, openNetworksClicks)
+
+        // Active state -> informational summary with active count, no warning or action
+        status = MagicDnsStatus.Active(activeCount = 2, enabledNetworkCount = 2)
         composeRule.waitForIdle()
         composeRule.onNodeWithText(activeTitle).assertIsDisplayed()
         composeRule
-            .onNodeWithText(context.resources.getQuantityString(R.plurals.dns_magic_status_active_body, 2, 1, 2))
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.dns_magic_status_active_body, 2, 2, 2))
             .assertIsDisplayed()
         composeRule.onNodeWithText(inactiveTitle).assertDoesNotExist()
+        composeRule.onNodeWithText(partialTitle).assertDoesNotExist()
+        composeRule.onNodeWithText(enableAction).assertDoesNotExist()
+        composeRule.onNodeWithText(openNetworksAction).assertDoesNotExist()
     }
 
     @Test

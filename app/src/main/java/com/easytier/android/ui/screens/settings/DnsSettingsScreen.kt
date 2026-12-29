@@ -109,6 +109,12 @@ internal sealed interface MagicDnsStatus {
         val singleEnabledNetworkId: String?,
     ) : MagicDnsStatus
 
+    data class Partial(
+        val activeCount: Int,
+        val enabledNetworkCount: Int,
+        val singleUncoveredNetworkId: String?,
+    ) : MagicDnsStatus
+
     data class Active(
         val activeCount: Int,
         val enabledNetworkCount: Int,
@@ -120,17 +126,30 @@ internal fun deriveMagicDnsStatus(networks: List<SavedNetwork>): MagicDnsStatus 
     if (enabledNetworks.isEmpty()) {
         return MagicDnsStatus.NoEnabledNetworks
     }
-    val activeCount = enabledNetworks.count { it.config.enableMagicDns }
-    return if (activeCount == 0) {
-        MagicDnsStatus.Inactive(
-            enabledNetworkCount = enabledNetworks.size,
-            singleEnabledNetworkId = enabledNetworks.singleOrNull()?.id,
-        )
-    } else {
-        MagicDnsStatus.Active(
-            activeCount = activeCount,
-            enabledNetworkCount = enabledNetworks.size,
-        )
+    val uncoveredNetworks = enabledNetworks.filterNot { it.config.enableMagicDns }
+    val activeCount = enabledNetworks.size - uncoveredNetworks.size
+    return when {
+        activeCount == 0 -> {
+            MagicDnsStatus.Inactive(
+                enabledNetworkCount = enabledNetworks.size,
+                singleEnabledNetworkId = enabledNetworks.singleOrNull()?.id,
+            )
+        }
+
+        activeCount < enabledNetworks.size -> {
+            MagicDnsStatus.Partial(
+                activeCount = activeCount,
+                enabledNetworkCount = enabledNetworks.size,
+                singleUncoveredNetworkId = uncoveredNetworks.singleOrNull()?.id,
+            )
+        }
+
+        else -> {
+            MagicDnsStatus.Active(
+                activeCount = activeCount,
+                enabledNetworkCount = enabledNetworks.size,
+            )
+        }
     }
 }
 
@@ -334,9 +353,23 @@ internal fun DnsSettingsContent(
                                         onMeasured = { height -> rowHeights[server] = height },
                                         onEdit = { editingIndex = index },
                                         onDelete = {
-                                            val next = dnsServers - server
+                                            val previousServers = currentServersState.value
+                                            val next = previousServers - server
                                             localServers = next
                                             onSetDnsServers(next)
+                                            scope.launch {
+                                                snackbar.currentSnackbarData?.dismiss()
+                                                val snackResult =
+                                                    snackbar.showSnackbar(
+                                                        message = resources.getString(R.string.dns_deleted_snackbar, server),
+                                                        actionLabel = resources.getString(R.string.common_undo),
+                                                        duration = SnackbarDuration.Long,
+                                                    )
+                                                if (snackResult == SnackbarResult.ActionPerformed) {
+                                                    localServers = previousServers
+                                                    onSetDnsServers(previousServers)
+                                                }
+                                            }
                                         },
                                         onMoveUp =
                                             if (index > 0) {
@@ -422,10 +455,22 @@ internal fun DnsSettingsContent(
                                     .fillMaxWidth()
                                     .defaultMinSize(minHeight = 52.dp)
                                     .clickable(enabled = canResetToDefaults) {
+                                        val previousServers = currentServersState.value
                                         haptics.toggle(false)
+                                        localServers = DnsServers.DEFAULT_SERVERS
                                         onResetDnsServers()
                                         scope.launch {
-                                            snackbar.showSnackbar(resources.getString(R.string.dns_reset_done))
+                                            snackbar.currentSnackbarData?.dismiss()
+                                            val snackResult =
+                                                snackbar.showSnackbar(
+                                                    message = resources.getString(R.string.dns_reset_done),
+                                                    actionLabel = resources.getString(R.string.common_undo),
+                                                    duration = SnackbarDuration.Long,
+                                                )
+                                            if (snackResult == SnackbarResult.ActionPerformed) {
+                                                localServers = previousServers
+                                                onSetDnsServers(previousServers)
+                                            }
                                         }
                                     }.padding(horizontal = 16.dp, vertical = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1220,6 +1265,8 @@ private fun MagicDnsStatusBanner(
         when (status) {
             is MagicDnsStatus.Active -> stringResource(R.string.dns_magic_status_active_title)
 
+            is MagicDnsStatus.Partial -> stringResource(R.string.dns_magic_status_partial_title)
+
             MagicDnsStatus.NoEnabledNetworks,
             is MagicDnsStatus.Inactive,
             -> stringResource(R.string.dns_magic_status_inactive_title)
@@ -1232,6 +1279,14 @@ private fun MagicDnsStatusBanner(
 
             is MagicDnsStatus.Inactive -> {
                 stringResource(R.string.dns_magic_status_inactive_body)
+            }
+
+            is MagicDnsStatus.Partial -> {
+                stringResource(
+                    R.string.dns_magic_status_partial_body,
+                    status.activeCount,
+                    status.enabledNetworkCount,
+                )
             }
 
             is MagicDnsStatus.Active -> {
@@ -1255,6 +1310,16 @@ private fun MagicDnsStatusBanner(
             if (status.singleEnabledNetworkId != null) {
                 actionLabel = stringResource(R.string.dns_magic_status_action_enable)
                 onAction = { onOpenNetworkEditor(status.singleEnabledNetworkId) }
+            } else {
+                actionLabel = stringResource(R.string.dns_magic_status_action_open_networks)
+                onAction = onOpenNetworks
+            }
+        }
+
+        is MagicDnsStatus.Partial -> {
+            if (status.singleUncoveredNetworkId != null) {
+                actionLabel = stringResource(R.string.dns_magic_status_action_enable)
+                onAction = { onOpenNetworkEditor(status.singleUncoveredNetworkId) }
             } else {
                 actionLabel = stringResource(R.string.dns_magic_status_action_open_networks)
                 onAction = onOpenNetworks

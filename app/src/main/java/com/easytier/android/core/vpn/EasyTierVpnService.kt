@@ -751,6 +751,7 @@ class EasyTierVpnService : VpnService() {
         stopVpn()
         // VPN 被挤掉即整体收摊：核心实例一起停，进程不留在后台空转、不再阻碍系统休眠
         stopAllExternally(TAG)
+        postRevokedNotification()
         stopSelf()
     }
 
@@ -811,50 +812,37 @@ class EasyTierVpnService : VpnService() {
 
     // --- 通知 ---
 
-    /** 失败通知：点按打开应用申请授权并自动重试。无通知权限时静默放弃。 */
+    /** VPN 权限被系统或其他 VPN 撤销时的告警通知：点按重新授权并重连。无通知权限时降级记录告警日志。 */
+    internal fun postRevokedNotification() {
+        VpnAlertNotifications.postPermissionAlert(
+            context = this,
+            title = getString(R.string.vpn_revoked_alert_title),
+            message = getString(R.string.vpn_revoked_alert_text),
+            onLogWarn = { warnMsg ->
+                Log.w(TAG, warnMsg)
+                logDiagnosticW(warnMsg)
+            },
+        )
+    }
+
+    /** 失败通知：点按打开应用申请授权并自动重试。无通知权限时降级记录告警日志。 */
     internal fun postFailureNotification(cause: Throwable) {
-        runCatching {
-            val manager = getSystemService(NotificationManager::class.java) ?: return
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
-                manager.getNotificationChannel(CHANNEL_ALERT_ID) == null
-            ) {
-                manager.createNotificationChannel(
-                    NotificationChannel(
-                        CHANNEL_ALERT_ID,
-                        getString(R.string.vpn_alert_channel_name),
-                        NotificationManager.IMPORTANCE_DEFAULT,
-                    ).apply { description = getString(R.string.vpn_alert_channel_desc) },
-                )
-            }
-            val retryIntent =
-                PendingIntent.getActivity(
-                    this,
-                    2,
-                    VpnGrantTrampolineActivity.createIntent(this),
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                )
-            val reasonMessage = getString(failureMessageRes(classifySetupFailure(cause)))
-            manager.notify(
-                ALERT_NOTIFICATION_ID,
-                NotificationCompat
-                    .Builder(this, CHANNEL_ALERT_ID)
-                    .setSmallIcon(R.drawable.ic_stat_vpn)
-                    .setContentTitle(getString(R.string.vpn_alert_title))
-                    .setContentText(reasonMessage)
-                    .setStyle(NotificationCompat.BigTextStyle().bigText(reasonMessage))
-                    .setContentIntent(retryIntent)
-                    .setAutoCancel(true)
-                    .build(),
-            )
-        }.onFailure { Log.w(TAG, "发送失败通知出错", it) }
+        val reasonMessage = getString(failureMessageRes(classifySetupFailure(cause)))
+        VpnAlertNotifications.postFailureAlert(
+            context = this,
+            title = getString(R.string.vpn_alert_title),
+            message = reasonMessage,
+            onLogWarn = { warnMsg ->
+                Log.w(TAG, warnMsg)
+                logDiagnosticW(warnMsg)
+            },
+        )
     }
 
     companion object {
         private const val TAG = "EasyTierVpnService"
         private const val CHANNEL_ID = "easytier_vpn"
-        private const val CHANNEL_ALERT_ID = "easytier_vpn_alert"
         private const val NOTIFICATION_ID = 1
-        private const val ALERT_NOTIFICATION_ID = 2
 
         const val EXTRA_INSTANCE_NAME = "instance_name"
         const val EXTRA_ACTIVE_NETWORK_NAMES = "active_network_names"

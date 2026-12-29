@@ -711,6 +711,8 @@
     <string name="dns_magic_status_inactive_title">Magic DNS 未启用</string>
     <string name="dns_magic_status_no_enabled_body">当前没有已启用的网络。DNS 上游与自定义 Hosts 仅在开启 Magic DNS 后生效。</string>
     <string name="dns_magic_status_inactive_body">当前已启用的网络均未开启 Magic DNS。DNS 上游与自定义 Hosts 暂不生效。</string>
+    <string name="dns_magic_status_partial_title">Magic DNS 部分启用</string>
+    <string name="dns_magic_status_partial_body">已对 %1$d / %2$d 个已启用网络生效，其余已启用网络尚未开启 Magic DNS。</string>
     <string name="dns_magic_status_active_title">Magic DNS 已启用</string>
     <plurals name="dns_magic_status_active_body">
         <item quantity="other">已对 %1$d / %2$d 个已启用网络生效，DNS 上游与自定义 Hosts 修改后自动热重载。</item>
@@ -722,6 +724,7 @@
     <string name="dns_add_server">添加服务器</string>
     <string name="dns_reset_default">恢复默认</string>
     <string name="dns_reset_done">已恢复默认 DNS 上游</string>
+    <string name="dns_deleted_snackbar">已删除 %1$s</string>
     <string name="dns_drag_reorder_cd">拖动调整顺序</string>
     <string name="dns_a11y_move_up">上移</string>
     <string name="dns_a11y_move_down">下移</string>
@@ -932,6 +935,8 @@
     <string name="vpn_alert_reason_engine_attach_failed">无法将系统 VPN 接口连接到 EasyTier 引擎，点按重试，或在诊断日志中查看详情</string>
     <string name="vpn_alert_reason_unknown">发生意外错误，无法建立 VPN 连接，点按重试，或在诊断日志中查看详情</string>
     <string name="vpn_alert_unknown">未知原因</string>
+    <string name="vpn_revoked_alert_title">EasyTier VPN 连接已断开</string>
+    <string name="vpn_revoked_alert_text">系统或其他 VPN 应用已撤销 EasyTier 的 VPN 权限，点按重新授权并重连</string>
     <string name="vpn_post_update_permission_title">应用更新后需要重新授予 VPN 权限</string>
     <string name="vpn_post_update_permission_text">EasyTier 在更新后无法自动恢复 VPN 连接，点按授予权限并重连</string>
     <string name="vpn_post_update_recovery_failed_text">应用更新后未能恢复 VPN 连接，点按重试，或在诊断日志中查看详情</string>
