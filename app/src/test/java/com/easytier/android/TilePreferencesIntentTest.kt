@@ -207,4 +207,88 @@ class TilePreferencesIntentTest {
             recreatedController.destroy()
         }
     }
+
+    private fun widgetNetworkIntent(networkId: String?): Intent =
+        Intent(context, MainActivity::class.java).apply {
+            if (networkId != null) {
+                putExtra(MainActivity.EXTRA_WIDGET_NETWORK_ID, networkId)
+            }
+        }
+
+    @Test
+    fun `resolveWidgetNetworkRoute validates, encodes, and filters history or malformed extras`() {
+        assertEquals("editor/net-123", resolveWidgetNetworkRoute(widgetNetworkIntent("net-123")))
+        assertEquals("editor/net-123", resolveWidgetNetworkRoute(widgetNetworkIntent("  net-123  ")))
+        assertEquals(
+            "editor/net%2F..%3Ftab%3D1%26focus%3Dmagic",
+            resolveWidgetNetworkRoute(widgetNetworkIntent("net/..?tab=1&focus=magic")),
+        )
+        assertNull(resolveWidgetNetworkRoute(widgetNetworkIntent(null)))
+        assertNull(resolveWidgetNetworkRoute(widgetNetworkIntent("")))
+        assertNull(resolveWidgetNetworkRoute(widgetNetworkIntent("   ")))
+        assertNull(resolveWidgetNetworkRoute(widgetNetworkIntent("new")))
+        assertNull(resolveWidgetNetworkRoute(widgetNetworkIntent(" new ")))
+        assertNull(resolveWidgetNetworkRoute(widgetNetworkIntent(".")))
+        assertNull(resolveWidgetNetworkRoute(widgetNetworkIntent("..")))
+        assertNull(resolveWidgetNetworkRoute(widgetNetworkIntent("bad\nid")))
+        assertNull(resolveWidgetNetworkRoute(null))
+
+        val historyIntent =
+            widgetNetworkIntent("net-123").apply {
+                addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+            }
+        assertNull(resolveWidgetNetworkRoute(historyIntent))
+    }
+
+    @Test
+    fun `MainActivity enqueues widget network editor route on create and onNewIntent and consumes once`() {
+        val coldIntent = widgetNetworkIntent("net-1")
+        val controller = Robolectric.buildActivity(MainActivity::class.java, coldIntent)
+        controller.create()
+        try {
+            val holder = ViewModelProvider(controller.get())[ExportDraftHolderViewModel::class.java]
+            val firstPending = holder.pendingTilePreferencesRoute.value
+            assertNotNull("Expected pending editor route on cold start from widget row", firstPending)
+            assertEquals("editor/net-1", firstPending!!.route)
+            assertFalse(coldIntent.hasExtra(MainActivity.EXTRA_WIDGET_NETWORK_ID))
+
+            // Consume one-shot route
+            assertEquals("editor/net-1", holder.consumeTilePreferencesRoute(firstPending.requestId))
+            assertNull(holder.pendingTilePreferencesRoute.value)
+
+            // History-flagged intent via onNewIntent is ignored
+            val historyIntent =
+                widgetNetworkIntent("net-2").apply {
+                    addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY)
+                }
+            controller.newIntent(historyIntent)
+            assertNull(holder.pendingTilePreferencesRoute.value)
+
+            // Invalid "new" extra via onNewIntent is ignored
+            controller.newIntent(widgetNetworkIntent("new"))
+            assertNull(holder.pendingTilePreferencesRoute.value)
+
+            // Warm start via onNewIntent enqueues a new requestId and clears extra
+            val warmIntent = widgetNetworkIntent("net-2")
+            controller.newIntent(warmIntent)
+            val secondPending = holder.pendingTilePreferencesRoute.value
+            assertNotNull("Expected pending editor route on warm start onNewIntent", secondPending)
+            assertEquals("editor/net-2", secondPending!!.route)
+            assertTrue(secondPending.requestId > firstPending.requestId)
+            assertFalse(warmIntent.hasExtra(MainActivity.EXTRA_WIDGET_NETWORK_ID))
+        } finally {
+            controller.destroy()
+        }
+
+        // Configuration-change recreation (savedInstanceState != null) must not re-enqueue
+        val recreatedIntent = widgetNetworkIntent("net-3")
+        val recreatedController = Robolectric.buildActivity(MainActivity::class.java, recreatedIntent)
+        recreatedController.create(Bundle().apply { putBoolean("recreated", true) })
+        try {
+            val holder = ViewModelProvider(recreatedController.get())[ExportDraftHolderViewModel::class.java]
+            assertNull(holder.pendingTilePreferencesRoute.value)
+        } finally {
+            recreatedController.destroy()
+        }
+    }
 }

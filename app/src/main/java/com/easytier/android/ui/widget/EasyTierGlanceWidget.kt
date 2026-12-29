@@ -16,6 +16,7 @@ import androidx.glance.Image
 import androidx.glance.ImageProvider
 import androidx.glance.LocalContext
 import androidx.glance.LocalSize
+import androidx.glance.action.ActionParameters
 import androidx.glance.action.actionParametersOf
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
@@ -91,6 +92,7 @@ class EasyTierGlanceWidget : GlanceAppWidget() {
         internal val ROW_SIZE = DpSize(250.dp, 56.dp)
         internal val EXPANDED_SIZE = DpSize(250.dp, 180.dp)
         internal const val MIN_TOUCH_TARGET_DP = 48
+        internal val WIDGET_NETWORK_ID_PARAM_KEY = ActionParameters.Key<String>(MainActivity.EXTRA_WIDGET_NETWORK_ID)
     }
 }
 
@@ -483,8 +485,11 @@ private fun NetworkRowItem(item: WidgetNetworkItem) {
             modifier =
                 GlanceModifier
                     .defaultWeight()
-                    .clickable(actionStartActivity<MainActivity>())
-                    .semantics { contentDescription = openNetworkCd },
+                    .clickable(
+                        actionStartActivity<MainActivity>(
+                            actionParametersOf(EasyTierGlanceWidget.WIDGET_NETWORK_ID_PARAM_KEY to item.id),
+                        ),
+                    ).semantics { contentDescription = openNetworkCd },
         ) {
             Text(
                 text = item.name,

@@ -177,9 +177,15 @@ class MainActivity : FragmentActivity() {
             clearConsumedTilePreferencesIntent(incomingIntent)
             return
         }
-        val internalRoute = resolveInternalRoute(incomingIntent) ?: return
-        exportDraftHolder.enqueueTilePreferencesRoute(internalRoute)
-        clearConsumedInternalRouteIntent(incomingIntent)
+        val internalRoute = resolveInternalRoute(incomingIntent)
+        if (internalRoute != null) {
+            exportDraftHolder.enqueueTilePreferencesRoute(internalRoute)
+            clearConsumedInternalRouteIntent(incomingIntent)
+            return
+        }
+        val widgetNetworkRoute = resolveWidgetNetworkRoute(incomingIntent) ?: return
+        exportDraftHolder.enqueueTilePreferencesRoute(widgetNetworkRoute)
+        clearConsumedWidgetNetworkIntent(incomingIntent)
     }
 
     private fun handleExternalImportIntent(incomingIntent: Intent?) {
@@ -216,6 +222,8 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
+        internal const val EXTRA_WIDGET_NETWORK_ID = "com.easytier.android.extra.WIDGET_NETWORK_ID"
+
         fun createDiagnosticLogsIntent(context: Context): Intent =
             Intent(context, MainActivity::class.java)
                 .setAction(ACTION_OPEN_DIAGNOSTIC_LOGS)
@@ -268,6 +276,24 @@ internal fun clearConsumedInternalRouteIntent(intent: Intent?) {
     if (intent.action == ACTION_OPEN_DIAGNOSTIC_LOGS) {
         intent.action = null
     }
+}
+
+internal fun resolveWidgetNetworkRoute(intent: Intent?): String? {
+    if (intent == null) return null
+    if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return null
+    val rawNetworkId = intent.getStringExtra(MainActivity.EXTRA_WIDGET_NETWORK_ID)?.trim() ?: return null
+    if (rawNetworkId.isEmpty() || rawNetworkId == "new" || rawNetworkId == "." || rawNetworkId == "..") {
+        return null
+    }
+    if (rawNetworkId.any { it.isISOControl() }) {
+        return null
+    }
+    return "editor/${Uri.encode(rawNetworkId)}"
+}
+
+internal fun clearConsumedWidgetNetworkIntent(intent: Intent?) {
+    if (intent == null) return
+    intent.removeExtra(MainActivity.EXTRA_WIDGET_NETWORK_ID)
 }
 
 internal fun isSubPageRoute(route: String?): Boolean = route != null && route != TOP_LEVEL_SHELL_ROUTE && route !in TOP_LEVEL_ROUTES
