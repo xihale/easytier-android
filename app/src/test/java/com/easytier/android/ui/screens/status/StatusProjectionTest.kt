@@ -2897,4 +2897,61 @@ class StatusProjectionTest {
             runCurrent()
             assertFalse("net-cancelled" in tracker.pendingKeys.value)
         }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `deriveSelectedPeerDetailFlow waits for savedNetworks before clearing selectedPeerKey`() =
+        runTest {
+            val saved =
+                SavedNetwork(
+                    id = "uuid-office",
+                    config = NetworkConfig(networkName = "office"),
+                )
+            val info =
+                NetworkInstanceRunningInfo(
+                    routes = listOf(makeRoute(peerId = 2L, hostname = "xtop")),
+                    peers = listOf(makePeer(peerId = 2L)),
+                )
+            val states =
+                MutableStateFlow<Map<String, InstanceState>>(
+                    mapOf("uuid-office" to InstanceState.Running(info)),
+                )
+            val uiState = MutableStateFlow(StatusUiState())
+            val selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
+            val savedNetworks =
+                kotlinx.coroutines.flow.flow {
+                    kotlinx.coroutines.delay(50)
+                    emit(listOf(saved))
+                }
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val detailFlow =
+                deriveSelectedPeerDetailFlow(
+                    states = states,
+                    uiState = uiState,
+                    selectedPeerKey = selectedPeerKey,
+                    savedNetworks = savedNetworks,
+                    scope = backgroundScope,
+                    dispatcher = dispatcher,
+                )
+            val collectorJob = backgroundScope.launch(dispatcher) { detailFlow.collect {} }
+
+            selectedPeerKey.value = "office" to 2L
+            runCurrent()
+            assertEquals("office" to 2L, selectedPeerKey.value)
+            assertNull(detailFlow.value)
+
+            advanceTimeBy(50)
+            runCurrent()
+            assertEquals("office" to 2L, selectedPeerKey.value)
+            assertNotNull(detailFlow.value)
+            assertEquals(
+                "xtop",
+                detailFlow.value
+                    ?.pair
+                    ?.route
+                    ?.hostname,
+            )
+
+            collectorJob.cancel()
+        }
 }

@@ -1413,7 +1413,7 @@ internal fun deriveSelectedPeerDetailFlow(
             } else {
                 combine(
                     states,
-                    savedNetworks.onStart { emit(emptyList()) },
+                    savedNetworks,
                     uiState,
                 ) { stateMap, networks, state ->
                     val detail =

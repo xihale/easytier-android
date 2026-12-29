@@ -257,8 +257,9 @@ private val GroupedListItemFirstShape = RoundedCornerShape(topStart = 16.dp, top
 private val GroupedListItemLastShape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp)
 
 /**
- * 懒加载分组列表单项容器：按首/中/尾位置选择 16dp 圆角并补齐首尾 4dp 留白，
+ * 懒加载分组列表单项容器：按首/中/尾位置选择 16dp 圆角，
  * 与 [GroupedSection] 保持一致的零分割线卡片视觉，同时兼容 LazyColumn 虚拟化。
+ * 不在点击区外侧额外添加纵向留白，确保按压高亮/水波纹完整贴合卡片圆角边界。
  */
 @Composable
 fun GroupedListItemSurface(
@@ -283,13 +284,7 @@ fun GroupedListItemSurface(
         shadowElevation = 0.dp,
     ) {
         Box(
-            modifier =
-                Modifier
-                    .fillMaxWidth()
-                    .padding(
-                        top = if (isFirst) 4.dp else 0.dp,
-                        bottom = if (isLast) 4.dp else 0.dp,
-                    ),
+            modifier = Modifier.fillMaxWidth(),
             content = content,
         )
     }
