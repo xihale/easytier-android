@@ -79,6 +79,8 @@
     <string name="networks_sort_recently_used">Recently used</string>
     <string name="networks_empty_title">No networks yet</string>
     <string name="networks_empty_hint">Connect devices into a private mesh via a public relay or your own node.</string>
+    <string name="networks_empty_create_button">Create network</string>
+    <string name="networks_empty_more_import_options">More import options</string>
     <string name="networks_empty_guide_button">Getting started guide</string>
     <string name="networks_empty_guide_url">https://easytier.cn/en/guide/introduction.html</string>
     <string name="networks_empty_guide_open_failed">Couldn\'t open browser; check your default browser app</string>
@@ -381,6 +383,12 @@
     <string name="editor_name">Network name</string>
     <string name="editor_secret">Network secret</string>
     <string name="editor_secret_hint">Password shared by network members</string>
+    <string name="editor_secret_generate">Generate random secret</string>
+    <string name="editor_public_privacy_warning_title">Unprotected public server network</string>
+    <string name="editor_public_privacy_warning_body">Using the "default" name or an empty secret on a public server exposes this mesh to shared public rooms. Set a unique name and random secret to keep it private.</string>
+    <string name="editor_public_privacy_dialog_title">Save unprotected public network?</string>
+    <string name="editor_public_privacy_dialog_text">This public server config uses the "default" name or has no secret, so others in the same public room may join your mesh. Continue saving anyway?</string>
+    <string name="editor_public_privacy_dialog_confirm">Save anyway</string>
     <string name="editor_hide">Hide</string>
     <string name="editor_show">Show</string>
     <string name="editor_dhcp">DHCP (automatic)</string>

@@ -1011,6 +1011,7 @@ class VpnPermissionTest {
                 .newNetwork(
                     NetworkConfig(
                         networkName = "editor-offline-public",
+                        networkSecret = "test-secret",
                         networkingMethod = NetworkingMethod.PublicServer,
                         publicServerUrl = NetworkConfig.OFFICIAL_PUBLIC_SERVER,
                     ),
