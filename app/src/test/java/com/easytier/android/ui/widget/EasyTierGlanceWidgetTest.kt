@@ -98,8 +98,9 @@ class EasyTierGlanceWidgetTest {
             }
 
             val expectedSummary =
-                context.getString(
-                    R.string.widget_summary_networks,
+                context.resources.getQuantityString(
+                    R.plurals.widget_summary_networks,
+                    3,
                     context.getString(R.string.widget_status_running),
                     2,
                     3,

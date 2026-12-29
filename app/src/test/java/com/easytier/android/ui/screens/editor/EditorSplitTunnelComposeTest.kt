@@ -98,7 +98,8 @@ class EditorSplitTunnelComposeTest {
         composeRule.waitForIdle()
 
         val globalLabel = context.getString(R.string.split_tunnel_mode_global)
-        val globalSummary = context.getString(R.string.settings_split_tunnel_summary_exclude, 2)
+        val globalSummary =
+            context.resources.getQuantityString(R.plurals.settings_split_tunnel_summary_exclude, 2, 2)
         val includeLabel = context.getString(R.string.split_tunnel_mode_include)
         val chooseAppsLabel = context.getString(R.string.split_tunnel_choose_apps)
 
@@ -235,7 +236,9 @@ class EditorSplitTunnelComposeTest {
             listOf("com.a.first", "com.b.second", "com.c.third", "com.d.fourth", "com.e.fifth"),
             TrackingPackageManagerShadow.applicationInfoRequests.toList(),
         )
-        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_apps_count, 5)).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.split_tunnel_apps_count, 5, 5))
+            .assertIsDisplayed()
         composeRule.onNodeWithText("First App").assertIsDisplayed()
         composeRule.onNodeWithText("Second App").assertIsDisplayed()
         composeRule.onNodeWithText("Third App").assertIsDisplayed()
@@ -254,7 +257,9 @@ class EditorSplitTunnelComposeTest {
             listOf("com.0.zero", "com.a.first", "com.b.second", "com.c.third", "com.d.fourth", "com.e.fifth"),
             TrackingPackageManagerShadow.applicationInfoRequests.toList(),
         )
-        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_apps_count, 6)).assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.split_tunnel_apps_count, 6, 6))
+            .assertIsDisplayed()
         composeRule.onNodeWithText("Zero App").assertIsDisplayed()
         composeRule.onNodeWithText("First App").assertIsDisplayed()
         composeRule.onNodeWithText("Second App").assertIsDisplayed()
@@ -313,14 +318,18 @@ class EditorSplitTunnelComposeTest {
         }
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule
-                .onAllNodesWithText(context.getString(R.string.split_tunnel_apps_count, 2))
+                .onAllNodesWithText(context.resources.getQuantityString(R.plurals.split_tunnel_apps_count, 2, 2))
                 .fetchSemanticsNodes()
                 .isNotEmpty()
         }
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_apps_count, 2)).assertIsDisplayed()
-        composeRule.onNodeWithText(context.getString(R.string.split_tunnel_apps_count, 3)).assertDoesNotExist()
+        composeRule
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.split_tunnel_apps_count, 2, 2))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.resources.getQuantityString(R.plurals.split_tunnel_apps_count, 3, 3))
+            .assertDoesNotExist()
     }
 
     @Test
@@ -400,7 +409,8 @@ class EditorSplitTunnelComposeTest {
                     mode = overrideState?.mode,
                     selectedApps = overrideState?.apps.orEmpty(),
                     allowUseGlobalDefault = true,
-                    globalDefaultSummary = context.getString(R.string.settings_split_tunnel_summary_exclude, 1),
+                    globalDefaultSummary =
+                        context.resources.getQuantityString(R.plurals.settings_split_tunnel_summary_exclude, 1, 1),
                     vpnEnabled = true,
                     onSelectMode = {
                         vm.selectSplitTunnelMode(it)
@@ -473,7 +483,8 @@ class EditorSplitTunnelComposeTest {
                     mode = selectedMode,
                     selectedApps = setOf("com.example.app"),
                     allowUseGlobalDefault = true,
-                    globalDefaultSummary = context.getString(R.string.settings_split_tunnel_summary_exclude, 1),
+                    globalDefaultSummary =
+                        context.resources.getQuantityString(R.plurals.settings_split_tunnel_summary_exclude, 1, 1),
                     onSelectMode = { selectedMode = it },
                     onToggleApp = {},
                     onClearApps = {},

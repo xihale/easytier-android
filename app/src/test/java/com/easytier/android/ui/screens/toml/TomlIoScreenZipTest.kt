@@ -226,7 +226,10 @@ class TomlIoScreenZipTest {
         composeRule.onNodeWithText(context.getString(R.string.toml_zip_status_duplicate)).assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.toml_zip_status_error)).assertIsDisplayed()
 
-        val importBtn = composeRule.onNode(hasText(context.getString(R.string.toml_zip_import_action, 1)) and hasClickAction())
+        val importBtn =
+            composeRule.onNode(
+                hasText(context.resources.getQuantityString(R.plurals.toml_zip_import_action, 1, 1)) and hasClickAction(),
+            )
         importBtn.assertIsEnabled().performClick()
         assertEquals(1, confirmed)
 
@@ -234,8 +237,9 @@ class TomlIoScreenZipTest {
         composeRule.onNodeWithText("new-a").performClick()
         composeRule.waitForIdle()
         composeRule
-            .onNode(hasText(context.getString(R.string.toml_zip_import_action, 0)) and hasClickAction())
-            .assertIsNotEnabled()
+            .onNode(
+                hasText(context.resources.getQuantityString(R.plurals.toml_zip_import_action, 0, 0)) and hasClickAction(),
+            ).assertIsNotEnabled()
     }
 
     @Test
@@ -344,14 +348,17 @@ class TomlIoScreenZipTest {
         composeRule.onNodeWithText("restore.zip").assertIsDisplayed()
         composeRule.onNodeWithText(context.getString(R.string.toml_zip_conflict_policy_label)).assertIsDisplayed()
         composeRule
-            .onNode(hasText(context.getString(R.string.toml_zip_import_action, 0)) and hasClickAction())
-            .assertIsNotEnabled()
+            .onNode(
+                hasText(context.resources.getQuantityString(R.plurals.toml_zip_import_action, 0, 0)) and hasClickAction(),
+            ).assertIsNotEnabled()
 
         // Switch to Replace -> duplicates become selected and import button activates
         composeRule.onNodeWithText(context.getString(R.string.toml_zip_policy_replace)).performClick()
         composeRule.waitForIdle()
         val importTwoBtn =
-            composeRule.onNode(hasText(context.getString(R.string.toml_zip_import_action, 2)) and hasClickAction())
+            composeRule.onNode(
+                hasText(context.resources.getQuantityString(R.plurals.toml_zip_import_action, 2, 2)) and hasClickAction(),
+            )
         importTwoBtn.assertIsEnabled().performClick()
         composeRule.waitForIdle()
 
@@ -370,8 +377,9 @@ class TomlIoScreenZipTest {
             .onNodeWithText(context.getString(R.string.toml_zip_rename_target, "home-nas-2"))
             .assertIsDisplayed()
         composeRule
-            .onNode(hasText(context.getString(R.string.toml_zip_import_action, 2)) and hasClickAction())
-            .assertIsEnabled()
+            .onNode(
+                hasText(context.resources.getQuantityString(R.plurals.toml_zip_import_action, 2, 2)) and hasClickAction(),
+            ).assertIsEnabled()
             .performClick()
         composeRule.waitForIdle()
 
@@ -447,8 +455,9 @@ class TomlIoScreenZipTest {
         composeRule.onNodeWithText("office-mesh").assertIsDisplayed()
         composeRule.onNodeWithText("home-nas").assertIsDisplayed()
         composeRule
-            .onNode(hasText(context.getString(R.string.toml_zip_import_action, 2)) and hasClickAction())
-            .assertIsDisplayed()
+            .onNode(
+                hasText(context.resources.getQuantityString(R.plurals.toml_zip_import_action, 2, 2)) and hasClickAction(),
+            ).assertIsDisplayed()
             .assertIsEnabled()
     }
 

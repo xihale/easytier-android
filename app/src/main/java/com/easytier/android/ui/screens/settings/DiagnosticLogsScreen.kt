@@ -68,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -555,7 +556,9 @@ internal fun DiagnosticLogsScreen(
                     clipboard.setClipEntry(
                         SensitiveClipboard.createSensitiveClipEntry("diagnostic_logs", text),
                     )
-                    snackbar.showSnackbar(resources.getString(R.string.logs_copied, entries.size))
+                    snackbar.showSnackbar(
+                        resources.getQuantityString(R.plurals.logs_copied, entries.size, entries.size),
+                    )
                 }
             }
         },
@@ -724,12 +727,13 @@ internal fun DiagnosticLogsContent(
                     },
                 ),
             text =
-                stringResource(
+                pluralStringResource(
                     if (isAppEvents) {
-                        R.string.logs_clear_confirm_message
+                        R.plurals.logs_clear_confirm_message
                     } else {
-                        R.string.logs_clear_logcat_confirm_message
+                        R.plurals.logs_clear_logcat_confirm_message
                     },
+                    uiState.totalCount,
                     uiState.totalCount,
                 ),
             confirmText = stringResource(R.string.common_clear),

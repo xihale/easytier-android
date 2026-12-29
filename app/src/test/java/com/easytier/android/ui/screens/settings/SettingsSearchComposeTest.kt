@@ -169,21 +169,23 @@ class SettingsSearchComposeTest {
             formatDnsSummary(enRes, emptyList(), customHostsCount = 0),
         )
         assertEquals(
-            enRes.getString(
-                R.string.settings_dns_with_hosts_subtitle_one,
+            enRes.getQuantityString(
+                R.plurals.settings_dns_with_hosts_subtitle,
+                1,
                 enRes.getString(R.string.settings_dns_default_subtitle),
                 1,
             ),
             formatDnsSummary(enRes, emptyList(), customHostsCount = 1),
         )
         assertEquals(
-            enRes.getString(R.string.settings_dns_with_hosts_subtitle, "tls://223.5.5.5:853", 3),
+            enRes.getQuantityString(R.plurals.settings_dns_with_hosts_subtitle, 3, "tls://223.5.5.5:853", 3),
             formatDnsSummary(enRes, listOf("tls://223.5.5.5:853"), customHostsCount = 3),
         )
         assertEquals(
-            enRes.getString(
-                R.string.settings_dns_with_hosts_subtitle,
-                enRes.getString(R.string.settings_dns_count_subtitle, 2),
+            enRes.getQuantityString(
+                R.plurals.settings_dns_with_hosts_subtitle,
+                2,
+                enRes.getQuantityString(R.plurals.settings_dns_count_subtitle, 2, 2),
                 2,
             ),
             formatDnsSummary(enRes, listOf("tls://223.5.5.5:853", "https://dns.alidns.com/dns-query"), customHostsCount = 2),
@@ -219,7 +221,12 @@ class SettingsSearchComposeTest {
             composeRule.waitForIdle()
 
             val expectedSubtitle =
-                app.getString(R.string.settings_dns_with_hosts_subtitle, "tls://223.5.5.5:853", 2)
+                app.resources.getQuantityString(
+                    R.plurals.settings_dns_with_hosts_subtitle,
+                    2,
+                    "tls://223.5.5.5:853",
+                    2,
+                )
             composeRule.onNodeWithText(dnsTitle).assertIsDisplayed()
             composeRule.onNodeWithText(expectedSubtitle).assertIsDisplayed()
         } finally {

@@ -165,7 +165,8 @@ class TomlIoScreenExternalImportTest {
             }
         }
 
-        val batchImportButtonText = context.getString(R.string.toml_zip_import_action, 2)
+        val batchImportButtonText =
+            context.resources.getQuantityString(R.plurals.toml_zip_import_action, 2, 2)
         composeRule.waitUntil(timeoutMillis = 5_000) {
             composeRule.onAllNodesWithText(batchImportButtonText).fetchSemanticsNodes().isNotEmpty()
         }

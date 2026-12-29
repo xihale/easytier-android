@@ -2,7 +2,10 @@
 <resources>
     <string name="app_name">EasyTier</string>
     <string name="tile_label">EasyTier</string>
-    <string name="tile_label_multi_networks">%1$d networks</string>
+    <plurals name="tile_label_multi_networks">
+        <item quantity="one">%1$d network</item>
+        <item quantity="other">%1$d networks</item>
+    </plurals>
     <string name="tile_subtitle_active">Running</string>
     <string name="tile_subtitle_starting">Starting</string>
     <string name="tile_subtitle_offline">Offline</string>
@@ -114,10 +117,19 @@
     <string name="networks_hero_not_running_no_selection">Not running · No network selected</string>
     <string name="networks_hero_not_running">Not running · %1$d selected</string>
     <string name="networks_hero_connecting">Connecting…</string>
-    <string name="networks_hero_running">Running · %1$d/%2$d networks</string>
+    <plurals name="networks_hero_running">
+        <item quantity="one">Running · %1$d/%2$d network</item>
+        <item quantity="other">Running · %1$d/%2$d networks</item>
+    </plurals>
     <string name="networks_hero_offline">No network · Waiting to reconnect</string>
-    <string name="networks_hero_multi_running">%1$d networks running</string>
-    <string name="networks_hero_nodes">%1$d nodes</string>
+    <plurals name="networks_hero_multi_running">
+        <item quantity="one">%1$d network running</item>
+        <item quantity="other">%1$d networks running</item>
+    </plurals>
+    <plurals name="networks_hero_nodes">
+        <item quantity="one">%1$d node</item>
+        <item quantity="other">%1$d nodes</item>
+    </plurals>
     <string name="networks_delete_title">Delete network</string>
     <string name="networks_delete_message">Delete "%1$s"?</string>
     <string name="networks_delete_active_message">"%1$s" is currently active. Deleting it will immediately stop its VPN connection. Stop and delete it?</string>
@@ -144,9 +156,19 @@
     <string name="networks_selection_deselect_all">Deselect all</string>
     <string name="networks_selection_duplicate">Duplicate</string>
     <string name="networks_delete_bulk_title">Delete selected networks</string>
-    <string name="networks_delete_bulk_message">Delete %1$d selected networks?</string>
-    <string name="networks_delete_bulk_active_message">Delete %1$d selected networks? This will immediately stop active VPN connections (%2$d active).</string>
-    <string name="networks_deleted_bulk">Deleted %1$d networks</string>
+    <plurals name="networks_delete_bulk_message">
+        <item quantity="one">Delete %1$d selected network?</item>
+        <item quantity="other">Delete %1$d selected networks?</item>
+    </plurals>
+    <plurals name="networks_delete_bulk_active_warning">
+        <item quantity="one">This will immediately stop %1$d active VPN connection.</item>
+        <item quantity="other">This will immediately stop %1$d active VPN connections.</item>
+    </plurals>
+    <string name="networks_delete_bulk_active_message">%1$s %2$s</string>
+    <plurals name="networks_deleted_bulk">
+        <item quantity="one">Deleted %1$d network</item>
+        <item quantity="other">Deleted %1$d networks</item>
+    </plurals>
     <string name="networks_duplicated">Duplicated as "%1$s"</string>
 
     <!-- Networking method (mapped in UI via stringResource) -->
@@ -472,8 +494,14 @@
     <string name="settings_vpn_mode_off_no_socks5_subtitle">Engine-only mode, SOCKS5 is off (no local traffic entry)</string>
     <string name="settings_split_tunnel">Split tunneling</string>
     <string name="settings_split_tunnel_summary_off">Off</string>
-    <string name="settings_split_tunnel_summary_exclude">Exclude · %1$d apps</string>
-    <string name="settings_split_tunnel_summary_include">Include · %1$d apps</string>
+    <plurals name="settings_split_tunnel_summary_exclude">
+        <item quantity="one">Exclude · %1$d app</item>
+        <item quantity="other">Exclude · %1$d apps</item>
+    </plurals>
+    <plurals name="settings_split_tunnel_summary_include">
+        <item quantity="one">Include · %1$d app</item>
+        <item quantity="other">Include · %1$d apps</item>
+    </plurals>
     <string name="settings_split_tunnel_summary_include_empty">Include · 0 apps (inactive)</string>
     <string name="settings_split_tunnel_summary_vpn_off">Inactive (VPN mode off)</string>
     <string name="settings_split_tunnel_summary_vpn_off_with_rule">Inactive (VPN mode off) · %1$s</string>
@@ -502,7 +530,10 @@
     <string name="split_tunnel_mode_exclude_short_desc">Selected apps bypass the VPN</string>
     <string name="split_tunnel_mode_include_short_desc">Only selected apps use the VPN</string>
     <string name="split_tunnel_selected_apps">Selected apps</string>
-    <string name="split_tunnel_apps_count">%1$d apps</string>
+    <plurals name="split_tunnel_apps_count">
+        <item quantity="one">%1$d app</item>
+        <item quantity="other">%1$d apps</item>
+    </plurals>
     <string name="split_tunnel_choose_apps">Choose apps</string>
     <string name="split_tunnel_more_apps">+%1$d more</string>
     <string name="split_tunnel_self_excluded_footnote">EasyTier itself is always excluded from the VPN tunnel.</string>
@@ -575,9 +606,14 @@
     <string name="settings_keep_awake_wireless_debug_subtitle">When enabled, blocks idle sleep on battery whenever system wireless debugging is on</string>
     <string name="settings_dns_upstream">DNS &amp; hosts</string>
     <string name="settings_dns_default_subtitle">Core built-in defaults (plain UDP)</string>
-    <string name="settings_dns_count_subtitle">%1$d upstream servers configured</string>
-    <string name="settings_dns_with_hosts_subtitle_one">%1$s · %2$d host</string>
-    <string name="settings_dns_with_hosts_subtitle">%1$s · %2$d hosts</string>
+    <plurals name="settings_dns_count_subtitle">
+        <item quantity="one">%1$d upstream server configured</item>
+        <item quantity="other">%1$d upstream servers configured</item>
+    </plurals>
+    <plurals name="settings_dns_with_hosts_subtitle">
+        <item quantity="one">%1$s · %2$d host</item>
+        <item quantity="other">%1$s · %2$d hosts</item>
+    </plurals>
     <string name="settings_theme">Theme</string>
     <string name="theme_system">System default</string>
     <string name="theme_light">Light</string>
@@ -691,8 +727,10 @@
     <string name="dns_magic_status_partial_title">Magic DNS partially active</string>
     <string name="dns_magic_status_partial_body">Active on %1$d of %2$d enabled networks. Enable Magic DNS on the remaining networks for full DNS and hosts coverage.</string>
     <string name="dns_magic_status_active_title">Magic DNS active</string>
-    <string name="dns_magic_status_active_body_one">Active on %1$d of %2$d enabled network. DNS upstream and custom hosts reload automatically.</string>
-    <string name="dns_magic_status_active_body">Active on %1$d of %2$d enabled networks. DNS upstream and custom hosts reload automatically.</string>
+    <plurals name="dns_magic_status_active_body">
+        <item quantity="one">Active on %1$d of %2$d enabled network. DNS upstream and custom hosts reload automatically.</item>
+        <item quantity="other">Active on %1$d of %2$d enabled networks. DNS upstream and custom hosts reload automatically.</item>
+    </plurals>
     <string name="dns_magic_status_action_enable">Enable Magic DNS</string>
     <string name="dns_magic_status_action_open_networks">Open networks</string>
     <string name="dns_empty">No upstreams added. Using core built-in defaults (plain UDP).</string>
@@ -724,9 +762,23 @@
     <string name="hosts_invalid_snack">Invalid format. Use: IP domain [domain2 ...] (IPv4/IPv6 and # comments supported)</string>
     <string name="hosts_batch_invalid_line">Invalid syntax on line %1$d: %2$s</string>
     <string name="hosts_batch_invalid_lines">Invalid syntax on line %1$d: %2$s (+%3$d more invalid)</string>
-    <string name="hosts_batch_skipped_comments">Saved; skipped %1$d comment line(s)</string>
-    <string name="hosts_batch_skipped_duplicates">Saved; skipped %1$d duplicate entry/entries</string>
-    <string name="hosts_batch_skipped_comments_and_duplicates">Saved; skipped %1$d comment line(s) and %2$d duplicate(s)</string>
+    <plurals name="hosts_batch_skipped_comments">
+        <item quantity="one">Saved; skipped %1$d comment line</item>
+        <item quantity="other">Saved; skipped %1$d comment lines</item>
+    </plurals>
+    <plurals name="hosts_batch_skipped_duplicates">
+        <item quantity="one">Saved; skipped %1$d duplicate entry</item>
+        <item quantity="other">Saved; skipped %1$d duplicate entries</item>
+    </plurals>
+    <plurals name="hosts_batch_comment_lines">
+        <item quantity="one">%1$d comment line</item>
+        <item quantity="other">%1$d comment lines</item>
+    </plurals>
+    <plurals name="hosts_batch_duplicate_entries">
+        <item quantity="one">%1$d duplicate entry</item>
+        <item quantity="other">%1$d duplicate entries</item>
+    </plurals>
+    <string name="hosts_batch_skipped_comments_and_duplicates">Saved; skipped %1$s and %2$s</string>
     <string name="hosts_deleted_snackbar">Deleted %1$s</string>
     <string name="hosts_cleared_snackbar">Cleared custom hosts</string>
     <string name="hosts_hint">Used only when Magic DNS is enabled. Exact domain match (does not hijack subdomains), supports IPv4/IPv6, reloads automatically.</string>
@@ -745,7 +797,10 @@
     <string name="a11y_rate_chart_summary">Traffic rate chart, download %1$s, upload %2$s</string>
     <string name="toml_io_title">Import &amp; export</string>
     <string name="toml_clipboard_empty">Clipboard is empty</string>
-    <string name="toml_export_meta">%1$d lines · %2$s</string>
+    <plurals name="toml_export_meta">
+        <item quantity="one">%1$d line · %2$s</item>
+        <item quantity="other">%1$d lines · %2$s</item>
+    </plurals>
     <string name="toml_export_empty">No configurations to export</string>
     <string name="toml_export_loading">Generating export configuration…</string>
     <string name="toml_import_loading">Reading configuration file…</string>
@@ -760,7 +815,10 @@
     <string name="toml_duplicate_rename_hint">Enter a unique network name</string>
     <string name="toml_duplicate_name_exists">A network named "%1$s" already exists</string>
     <string name="toml_parse_failed">Failed to parse</string>
-    <string name="toml_import_warnings">Skipped %1$d invalid entries: %2$s</string>
+    <plurals name="toml_import_warnings">
+        <item quantity="one">Skipped %1$d invalid entry: %2$s</item>
+        <item quantity="other">Skipped %1$d invalid entries: %2$s</item>
+    </plurals>
     <string name="toml_review_banner_parse_error">Couldn\'t import automatically because the TOML config has syntax errors. Fix them below to import.</string>
     <string name="toml_review_banner_warnings">Review required before importing: some fields were skipped or need attention.</string>
     <string name="toml_review_banner_duplicate_name">A network with this name already exists. Review below, then tap Import to replace or rename it.</string>
@@ -812,7 +870,10 @@
     <string name="toml_qr_save_failed">Failed to save QR image: %1$s</string>
     <string name="toml_qr_share_failed">Failed to share QR image: %1$s</string>
     <string name="toml_choose_file">Choose file</string>
-    <string name="toml_zip_export_meta">%1$d networks · %2$s</string>
+    <plurals name="toml_zip_export_meta">
+        <item quantity="one">%1$d network · %2$s</item>
+        <item quantity="other">%1$d networks · %2$s</item>
+    </plurals>
     <string name="toml_zip_contents_title">ZIP archive contents</string>
     <string name="toml_zip_excludes_instance_id">Excludes local device ID</string>
     <string name="toml_zip_entry_enabled">Auto-start enabled</string>
@@ -826,7 +887,10 @@
     <string name="toml_zip_error_total_too_large">ZIP archive exceeds the 10 MiB total uncompressed size limit</string>
     <string name="toml_zip_error_unsafe_path">ZIP archive contains an unsafe file path and was rejected</string>
     <string name="toml_zip_error_invalid_archive">Invalid or corrupted ZIP archive</string>
-    <string name="toml_zip_batch_summary">%1$d of %2$d ready networks selected</string>
+    <plurals name="toml_zip_batch_summary">
+        <item quantity="one">%1$d of %2$d ready network selected</item>
+        <item quantity="other">%1$d of %2$d ready networks selected</item>
+    </plurals>
     <string name="toml_zip_select_all">Select all</string>
     <string name="toml_zip_deselect_all">Deselect all</string>
     <string name="toml_zip_status_ready">Ready</string>
@@ -841,12 +905,32 @@
     <string name="toml_zip_rename_target">Will import as "%1$s"</string>
     <string name="toml_zip_replace_hint">Replaces existing network and keeps its instance ID</string>
     <string name="toml_zip_intra_duplicate_hint">Repeated name in archive; skipped to avoid overwriting</string>
-    <string name="toml_zip_import_action">Import %1$d networks</string>
-    <string name="networks_batch_import_total">Imported %1$d networks</string>
-    <string name="networks_batch_import_partial">Imported %1$d networks (%2$d skipped)</string>
+    <plurals name="toml_zip_import_action">
+        <item quantity="one">Import %1$d network</item>
+        <item quantity="other">Import %1$d networks</item>
+    </plurals>
+    <plurals name="networks_batch_import_total">
+        <item quantity="one">Imported %1$d network</item>
+        <item quantity="other">Imported %1$d networks</item>
+    </plurals>
+    <plurals name="networks_batch_import_partial">
+        <item quantity="one">Imported %1$d network (%2$d skipped)</item>
+        <item quantity="other">Imported %1$d networks (%2$d skipped)</item>
+    </plurals>
     <string name="networks_batch_import_none">No new networks imported (all duplicates)</string>
-    <string name="networks_batch_import_replaced">Replaced %1$d existing networks</string>
-    <string name="networks_batch_import_created_and_replaced">Imported %1$d new and replaced %2$d existing networks</string>
+    <plurals name="networks_batch_import_replaced">
+        <item quantity="one">Replaced %1$d existing network</item>
+        <item quantity="other">Replaced %1$d existing networks</item>
+    </plurals>
+    <plurals name="networks_batch_import_created_part">
+        <item quantity="one">Imported %1$d new network</item>
+        <item quantity="other">Imported %1$d new networks</item>
+    </plurals>
+    <plurals name="networks_batch_import_replaced_part">
+        <item quantity="one">replaced %1$d existing network</item>
+        <item quantity="other">replaced %1$d existing networks</item>
+    </plurals>
+    <string name="networks_batch_import_created_and_replaced">%1$s and %2$s</string>
     <string name="toml_secret_locked_title">Network secret hidden</string>
     <string name="toml_secret_locked_subtitle">Verify identity to view or export plaintext secrets</string>
     <string name="toml_secret_unlocked_title">Network secret visible</string>
@@ -928,15 +1012,24 @@
     <string name="logs_copy_all">Copy all</string>
     <string name="logs_clear">Clear logs</string>
     <string name="logs_clear_confirm_title">Clear diagnostic logs?</string>
-    <string name="logs_clear_confirm_message">This will permanently remove all %1$d buffered log entries.</string>
+    <plurals name="logs_clear_confirm_message">
+        <item quantity="one">This will permanently remove %1$d buffered log entry.</item>
+        <item quantity="other">This will permanently remove all %1$d buffered log entries.</item>
+    </plurals>
     <string name="logs_clear_logcat_confirm_title">Clear logcat view buffer?</string>
-    <string name="logs_clear_logcat_confirm_message">This only clears %1$d cached logcat entries from this view and does not erase Android system logcat history.</string>
+    <plurals name="logs_clear_logcat_confirm_message">
+        <item quantity="one">This only clears %1$d cached logcat entry from this view and does not erase Android system logcat history.</item>
+        <item quantity="other">This only clears %1$d cached logcat entries from this view and does not erase Android system logcat history.</item>
+    </plurals>
     <string name="logs_save_to_device">Save to device</string>
     <string name="logs_more_options">More options</string>
     <string name="logs_export_share">Share as file</string>
     <string name="logs_share_subject">EasyTier diagnostic logs</string>
     <string name="logs_share_chooser">Share diagnostic logs</string>
-    <string name="logs_copied">Copied %1$d log entries</string>
+    <plurals name="logs_copied">
+        <item quantity="one">Copied %1$d log entry</item>
+        <item quantity="other">Copied %1$d log entries</item>
+    </plurals>
     <string name="logs_copy_entry">Copy log entry</string>
     <string name="logs_entry_copied">Log entry copied</string>
     <string name="logs_cleared">Diagnostic log buffer cleared</string>
@@ -1095,7 +1188,10 @@
     <string name="widget_status_off">Off</string>
     <string name="widget_status_no_network">None selected</string>
     <string name="widget_status_error">Error</string>
-    <string name="widget_summary_networks">%1$s · %2$d/%3$d networks</string>
+    <plurals name="widget_summary_networks">
+        <item quantity="one">%1$s · %2$d/%3$d network</item>
+        <item quantity="other">%1$s · %2$d/%3$d networks</item>
+    </plurals>
     <string name="widget_network_running_with_ip">%1$s · %2$s</string>
     <string name="widget_empty_title">No saved networks</string>
     <string name="widget_empty_hint">Tap to open EasyTier and add a network</string>

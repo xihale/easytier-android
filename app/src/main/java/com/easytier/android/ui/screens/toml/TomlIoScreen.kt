@@ -92,6 +92,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -1492,16 +1493,18 @@ private fun ExportContent(
                 text =
                     when {
                         isZipExport -> {
-                            stringResource(
-                                R.string.toml_zip_export_meta,
+                            pluralStringResource(
+                                R.plurals.toml_zip_export_meta,
+                                zipArchive.networkCount,
                                 zipArchive.networkCount,
                                 Format.bytes(zipArchive.zipBytes.size.toLong()),
                             )
                         }
 
                         !isZipScope && payload != null -> {
-                            stringResource(
-                                R.string.toml_export_meta,
+                            pluralStringResource(
+                                R.plurals.toml_export_meta,
+                                payload.lineCount,
                                 payload.lineCount,
                                 Format.bytes(payload.byteCount.toLong()),
                             )
@@ -2292,8 +2295,9 @@ internal fun ImportContent(
                                     bgColor = palette.warningBg,
                                     textColor = palette.warningFg,
                                     message =
-                                        stringResource(
-                                            R.string.toml_import_warnings,
+                                        pluralStringResource(
+                                            R.plurals.toml_import_warnings,
+                                            validation.warnings.size,
                                             validation.warnings.size,
                                             validation.warnings.joinToString("; "),
                                         ),
@@ -2317,8 +2321,9 @@ internal fun ImportContent(
                                     bgColor = palette.warningBg,
                                     textColor = palette.warningFg,
                                     message =
-                                        stringResource(
-                                            R.string.toml_import_warnings,
+                                        pluralStringResource(
+                                            R.plurals.toml_import_warnings,
+                                            validation.warnings.size,
                                             validation.warnings.size,
                                             validation.warnings.joinToString("; "),
                                         ),
@@ -2350,7 +2355,11 @@ internal fun ImportContent(
         TomlActionButton(
             text =
                 if (isBatchMode) {
-                    stringResource(R.string.toml_zip_import_action, selectedReadyCount)
+                    pluralStringResource(
+                        R.plurals.toml_zip_import_action,
+                        selectedReadyCount,
+                        selectedReadyCount,
+                    )
                 } else {
                     stringResource(R.string.common_import)
                 },
@@ -2439,7 +2448,13 @@ private fun BatchImportReviewCard(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = stringResource(R.string.toml_zip_batch_summary, selectedReadyCount, readyCount),
+                            text =
+                                pluralStringResource(
+                                    R.plurals.toml_zip_batch_summary,
+                                    readyCount,
+                                    selectedReadyCount,
+                                    readyCount,
+                                ),
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -2638,8 +2653,9 @@ private fun BatchImportReviewCard(
                                 ) {
                                     Text(
                                         text =
-                                            stringResource(
-                                                R.string.toml_import_warnings,
+                                            pluralStringResource(
+                                                R.plurals.toml_import_warnings,
+                                                item.warnings.size,
                                                 item.warnings.size,
                                                 item.warnings.joinToString("; "),
                                             ),

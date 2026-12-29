@@ -3,6 +3,7 @@ package com.easytier.android
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.res.Resources
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -763,37 +764,13 @@ internal fun EasyTierAppNavHost(
                             }
                             container.networksRepository.saveAll(resolved.toSave)
                             val message =
-                                when {
-                                    resolved.replacedCount > 0 && resolved.createdCount > 0 -> {
-                                        resources.getString(
-                                            R.string.networks_batch_import_created_and_replaced,
-                                            resolved.createdCount,
-                                            resolved.replacedCount,
-                                        )
-                                    }
-
-                                    resolved.replacedCount > 0 -> {
-                                        resources.getString(
-                                            R.string.networks_batch_import_replaced,
-                                            resolved.replacedCount,
-                                        )
-                                    }
-
-                                    resolved.skippedCount == 0 -> {
-                                        resources.getString(
-                                            R.string.networks_batch_import_total,
-                                            resolved.toSave.size,
-                                        )
-                                    }
-
-                                    else -> {
-                                        resources.getString(
-                                            R.string.networks_batch_import_partial,
-                                            resolved.toSave.size,
-                                            resolved.skippedCount,
-                                        )
-                                    }
-                                }
+                                formatBatchImportResultMessage(
+                                    resources = resources,
+                                    createdCount = resolved.createdCount,
+                                    replacedCount = resolved.replacedCount,
+                                    totalSavedCount = resolved.toSave.size,
+                                    skippedCount = resolved.skippedCount,
+                                )
                             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                             rootNavController.popBackStack()
                         }
@@ -1160,6 +1137,60 @@ internal fun resolveImportedNetwork(
         }
     }
 }
+
+internal fun formatBatchImportResultMessage(
+    resources: Resources,
+    createdCount: Int,
+    replacedCount: Int,
+    totalSavedCount: Int,
+    skippedCount: Int,
+): String =
+    when {
+        replacedCount > 0 && createdCount > 0 -> {
+            val createdPart =
+                resources.getQuantityString(
+                    R.plurals.networks_batch_import_created_part,
+                    createdCount,
+                    createdCount,
+                )
+            val replacedPart =
+                resources.getQuantityString(
+                    R.plurals.networks_batch_import_replaced_part,
+                    replacedCount,
+                    replacedCount,
+                )
+            resources.getString(
+                R.string.networks_batch_import_created_and_replaced,
+                createdPart,
+                replacedPart,
+            )
+        }
+
+        replacedCount > 0 -> {
+            resources.getQuantityString(
+                R.plurals.networks_batch_import_replaced,
+                replacedCount,
+                replacedCount,
+            )
+        }
+
+        skippedCount == 0 -> {
+            resources.getQuantityString(
+                R.plurals.networks_batch_import_total,
+                totalSavedCount,
+                totalSavedCount,
+            )
+        }
+
+        else -> {
+            resources.getQuantityString(
+                R.plurals.networks_batch_import_partial,
+                totalSavedCount,
+                totalSavedCount,
+                skippedCount,
+            )
+        }
+    }
 
 /**
  * 底栏切页：每个顶层目的地独立返回栈。
