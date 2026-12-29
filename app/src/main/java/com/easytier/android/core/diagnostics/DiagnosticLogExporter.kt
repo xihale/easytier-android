@@ -1,6 +1,5 @@
 package com.easytier.android.core.diagnostics
 
-import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -8,6 +7,8 @@ import android.os.Build
 import androidx.annotation.WorkerThread
 import androidx.core.content.FileProvider
 import com.easytier.android.BuildConfig
+import com.easytier.android.core.createFileShareIntent
+import com.easytier.android.core.prepareFileShareIntent
 import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -236,21 +237,15 @@ object DiagnosticLogExporter {
         file: File,
         subject: String,
         uriProvider: (Context, String, File) -> Uri,
-    ): Intent {
-        val uri =
-            uriProvider(
-                context,
-                "${context.packageName}.fileprovider",
-                file,
-            )
-        return Intent(Intent.ACTION_SEND).apply {
-            type = "text/plain"
-            putExtra(Intent.EXTRA_STREAM, uri)
-            putExtra(Intent.EXTRA_SUBJECT, subject)
-            clipData = ClipData.newRawUri(file.name, uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
-    }
+    ): Intent =
+        createFileShareIntent(
+            context = context,
+            file = file,
+            mimeType = "text/plain",
+            subject = subject,
+            includeClipData = true,
+            uriProvider = uriProvider,
+        )
 
     /** 在后台调度器上导出日志文件并构造 `Intent.ACTION_SEND`，避免阻塞主线程。 */
     suspend fun exportAndCreateShareIntent(
@@ -262,27 +257,19 @@ object DiagnosticLogExporter {
         uriProvider: (Context, String, File) -> Uri = FileProvider::getUriForFile,
         exportScope: DiagnosticExportScope = DiagnosticExportScope(),
     ): Result<Intent> =
-        withContext(dispatcher) {
-            try {
-                val file =
-                    exportToCacheFile(
-                        cacheDir = context.cacheDir,
-                        entries = entries,
-                        knownSecrets = knownSecrets,
-                        exportScope = exportScope,
-                    )
-                Result.success(
-                    createShareIntent(
-                        context = context,
-                        file = file,
-                        subject = subject,
-                        uriProvider = uriProvider,
-                    ),
-                )
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Result.failure(e)
-            }
+        prepareFileShareIntent(
+            context = context,
+            mimeType = "text/plain",
+            subject = subject,
+            includeClipData = true,
+            dispatcher = dispatcher,
+            uriProvider = uriProvider,
+        ) {
+            exportToCacheFile(
+                cacheDir = context.cacheDir,
+                entries = entries,
+                knownSecrets = knownSecrets,
+                exportScope = exportScope,
+            )
         }
 }
