@@ -91,7 +91,7 @@ GIT_AUTHOR_NAME="$GIT_AUTHOR_NAME" \
 git push --force origin "HEAD:refs/heads/${BRANCH_NAME}"
 
 PR_TITLE="$COMMIT_HEADER"
-PR_BODY="$(printf 'Automated lockfile update after publishing JNI release `%s`.\n\n- Target file: `%s`\n- Release tag: `%s`\n- `patches_sha256`: `%s`' \
+PR_BODY="$(printf "Automated lockfile update after publishing JNI release \`%s\`.\n\n- Target file: \`%s\`\n- Release tag: \`%s\`\n- \`patches_sha256\`: \`%s\`" \
   "$TAG" "$TARGET_LOCKFILE" "$TAG" "$PATCHES_SHA256")"
 if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
   PR_BODY="${PR_BODY}"$'\n'"- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
