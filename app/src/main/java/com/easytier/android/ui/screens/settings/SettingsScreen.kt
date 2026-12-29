@@ -216,6 +216,15 @@ class SettingsViewModel internal constructor(
 
     val serviceRunning: StateFlow<Boolean> by lazy(serviceRunningProvider)
 
+    val networks: StateFlow<List<SavedNetwork>> by lazy {
+        networksFlowProvider()
+            .stateIn(
+                viewModelScope,
+                SharingStarted.Eagerly,
+                emptyList(),
+            )
+    }
+
     val enabledNetworkCount: StateFlow<Int?> by lazy {
         networksFlowProvider()
             .map<List<SavedNetwork>, Int?> { networks -> networks.count { it.enabled } }
