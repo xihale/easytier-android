@@ -41,6 +41,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -94,8 +96,10 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
@@ -1323,7 +1327,7 @@ private fun TomlTopBar(
 }
 
 @Composable
-private fun TomlSegmentedControl(
+internal fun TomlSegmentedControl(
     mode: TomlIoMode,
     palette: TomlPalette,
     onModeChange: (TomlIoMode) -> Unit,
@@ -1334,6 +1338,7 @@ private fun TomlSegmentedControl(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(palette.trackBg)
+                .selectableGroup()
                 .padding(4.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -1383,7 +1388,11 @@ private fun SegmentedPill(
                 .defaultMinSize(minHeight = 48.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(bgColor)
-                .clickable(onClick = onClick),
+                .selectable(
+                    selected = selected,
+                    role = Role.Tab,
+                    onClick = onClick,
+                ),
         contentAlignment = Alignment.Center,
     ) {
         Text(
@@ -2389,7 +2398,7 @@ internal fun ImportContent(
 }
 
 @Composable
-private fun BatchImportReviewCard(
+internal fun BatchImportReviewCard(
     archiveName: String,
     items: List<BatchImportItem>,
     selectedEntries: Set<String>,
@@ -2497,6 +2506,7 @@ private fun BatchImportReviewCard(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(palette.trackBg)
+                                .selectableGroup()
                                 .padding(4.dp),
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
@@ -2548,13 +2558,17 @@ private fun BatchImportReviewCard(
                             Modifier
                                 .fillMaxWidth()
                                 .defaultMinSize(minHeight = 56.dp)
-                                .clickable(enabled = isSelectable) { onToggleEntry(item.entryName) }
-                                .padding(vertical = 8.dp),
+                                .toggleable(
+                                    value = isChecked,
+                                    enabled = isSelectable,
+                                    role = Role.Checkbox,
+                                    onValueChange = { onToggleEntry(item.entryName) },
+                                ).padding(vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(
                             checked = isChecked,
-                            onCheckedChange = if (isSelectable) ({ onToggleEntry(item.entryName) }) else null,
+                            onCheckedChange = null,
                             enabled = isSelectable,
                         )
                         Spacer(Modifier.width(4.dp))
@@ -2806,6 +2820,7 @@ private fun DirectImportReviewBanner(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(bgColor)
+                .semantics { liveRegion = LiveRegionMode.Polite }
                 .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -2846,7 +2861,7 @@ private fun DirectImportReviewBanner(
 }
 
 @Composable
-private fun ValidationBanner(
+internal fun ValidationBanner(
     dotColor: Color,
     bgColor: Color,
     textColor: Color,
@@ -2859,6 +2874,7 @@ private fun ValidationBanner(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(bgColor)
+                .semantics { liveRegion = LiveRegionMode.Polite }
                 .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.Top,
     ) {

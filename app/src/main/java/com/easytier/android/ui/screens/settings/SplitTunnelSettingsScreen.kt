@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -75,7 +76,10 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -156,7 +160,8 @@ internal fun SplitTunnelVpnOffBanner(
             modifier =
                 modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp, bottom = 8.dp),
+                    .padding(top = 4.dp, bottom = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite },
             shape = RoundedCornerShape(14.dp),
             color = MaterialTheme.colorScheme.secondaryContainer,
         ) {
@@ -687,7 +692,7 @@ internal fun AppSearchField(
 }
 
 @Composable
-private fun InstalledAppRow(
+internal fun InstalledAppRow(
     app: InstalledAppItem,
     selected: Boolean,
     iconCache: LruCache<String, ImageBitmap>,
@@ -725,10 +730,14 @@ private fun InstalledAppRow(
             modifier =
                 Modifier
                     .fillMaxWidth()
-                    .clickable(role = Role.Checkbox) {
-                        haptics.toggle(!selected)
-                        onToggle()
-                    }.padding(horizontal = 14.dp, vertical = 10.dp),
+                    .toggleable(
+                        value = selected,
+                        role = Role.Checkbox,
+                        onValueChange = { next ->
+                            haptics.toggle(next)
+                            onToggle()
+                        },
+                    ).padding(horizontal = 14.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {

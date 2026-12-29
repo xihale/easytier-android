@@ -90,6 +90,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
@@ -335,7 +336,10 @@ fun SettingsSectionLabel(
                 letterSpacing = 0.2.sp,
             ),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
-        modifier = modifier.padding(start = 4.dp, bottom = 8.dp),
+        modifier =
+            modifier
+                .padding(start = 4.dp, bottom = 8.dp)
+                .semantics { heading() },
     )
 }
 
@@ -367,7 +371,10 @@ fun BackTopBar(
             color = MaterialTheme.colorScheme.onSurface,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f),
+            modifier =
+                Modifier
+                    .weight(1f)
+                    .semantics { heading() },
         )
         actions()
     }
@@ -535,7 +542,10 @@ fun SectionHeader(
             title,
             style = titleStyle,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = modifier.padding(top = 20.dp, bottom = 8.dp),
+            modifier =
+                modifier
+                    .padding(top = 20.dp, bottom = 8.dp)
+                    .semantics { heading() },
         )
     } else {
         Row(
@@ -546,6 +556,7 @@ fun SectionHeader(
                 title,
                 style = titleStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.semantics { heading() },
             )
             Spacer(Modifier.weight(1f))
             trailing()

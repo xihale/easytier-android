@@ -1,6 +1,8 @@
 package com.easytier.android.ui
 
 import android.content.Context
+import android.util.LruCache
+import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SwitchColors
@@ -10,7 +12,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -28,6 +32,8 @@ import androidx.compose.ui.test.assertIsSelectable
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsToggleable
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.hasAnyChild
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -42,22 +48,38 @@ import com.easytier.android.data.model.Ipv4Addr
 import com.easytier.android.data.model.Ipv4Inet
 import com.easytier.android.data.model.LatencyTier
 import com.easytier.android.data.model.MyNodeInfo
+import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.NetworkInstanceRunningInfo
 import com.easytier.android.data.model.PeerLatencyBadge
+import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.CollapsibleCardSection
 import com.easytier.android.ui.components.InlineSearchBar
 import com.easytier.android.ui.components.RadioChoiceDialog
 import com.easytier.android.ui.components.RateChart
+import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
+import com.easytier.android.ui.components.SettingsSectionLabel
 import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.appSecondaryIconTint
 import com.easytier.android.ui.components.appSnackbarActionColor
 import com.easytier.android.ui.components.appSwitchColors
+import com.easytier.android.ui.screens.networks.ActiveExitNodeBanner
+import com.easytier.android.ui.screens.networks.ActiveExitNodeBannerCard
+import com.easytier.android.ui.screens.networks.NetworkRow
+import com.easytier.android.ui.screens.networks.NetworkRowStatus
 import com.easytier.android.ui.screens.networks.RoundCheckbox
 import com.easytier.android.ui.screens.settings.AppSearchField
+import com.easytier.android.ui.screens.settings.InstalledAppItem
+import com.easytier.android.ui.screens.settings.InstalledAppRow
+import com.easytier.android.ui.screens.settings.LogSourceSegment
+import com.easytier.android.ui.screens.settings.MagicDnsStatus
+import com.easytier.android.ui.screens.settings.MagicDnsStatusBanner
 import com.easytier.android.ui.screens.settings.ServerRow
+import com.easytier.android.ui.screens.settings.SplitTunnelVpnOffBanner
 import com.easytier.android.ui.screens.settings.YamlCodePanel
+import com.easytier.android.ui.screens.status.ExitNodeEffectiveStatus
 import com.easytier.android.ui.screens.status.ExitNodeOptionRow
 import com.easytier.android.ui.screens.status.ExitNodePickerSheet
 import com.easytier.android.ui.screens.status.LocalNodeListUiModel
@@ -72,8 +94,15 @@ import com.easytier.android.ui.screens.status.StatusScreenContent
 import com.easytier.android.ui.screens.status.StatusUiState
 import com.easytier.android.ui.screens.status.SubnetRoutesSheet
 import com.easytier.android.ui.screens.status.projectLocalNodes
+import com.easytier.android.ui.screens.toml.BatchDuplicatePolicy
+import com.easytier.android.ui.screens.toml.BatchImportItem
+import com.easytier.android.ui.screens.toml.BatchImportItemStatus
+import com.easytier.android.ui.screens.toml.BatchImportReviewCard
 import com.easytier.android.ui.screens.toml.DarkTomlPalette
 import com.easytier.android.ui.screens.toml.LightTomlPalette
+import com.easytier.android.ui.screens.toml.TomlIoMode
+import com.easytier.android.ui.screens.toml.TomlSegmentedControl
+import com.easytier.android.ui.screens.toml.ValidationBanner
 import com.easytier.android.ui.theme.Background
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.ui.theme.OnPrimary
@@ -1037,6 +1066,332 @@ class AccessibilityContractTest {
                     node.config.getOrElseNullable(SemanticsActions.OnClick) { null }?.label == openSubnetRoutesLabel
                 },
             ).assertExists()
+    }
+
+    @Test
+    fun installedAppRow_exposesCheckboxRoleToggleableStateAndFiresOncePerClick() {
+        var selected by mutableStateOf(false)
+        var calls = 0
+        val iconCache = LruCache<String, ImageBitmap>(4)
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                InstalledAppRow(
+                    app =
+                        InstalledAppItem(
+                            packageName = "com.example.browser",
+                            label = "Example Browser",
+                            isSystemApp = false,
+                        ),
+                    selected = selected,
+                    iconCache = iconCache,
+                    onToggle = {
+                        calls++
+                        selected = !selected
+                    },
+                )
+            }
+        }
+
+        val row = composeRule.onNodeWithText("Example Browser")
+        row
+            .assertIsToggleable()
+            .assertIsOff()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+
+        row.performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, calls)
+        assertTrue(selected)
+        row
+            .assertIsOn()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.ToggleableState, ToggleableState.On))
+    }
+
+    @Test
+    fun networkRow_multiSelectExposesSelectedStateAndHidesDecorativeCheckbox() {
+        var isSelectionMode by mutableStateOf(true)
+        var isSelected by mutableStateOf(false)
+        var toggleSelectionCalls = 0
+        var toggleEnabledCalls = 0
+        val network =
+            SavedNetwork(
+                id = "net-1",
+                config = NetworkConfig(networkName = "Office Mesh"),
+                enabled = true,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                NetworkRow(
+                    network = network,
+                    status = NetworkRowStatus.Stopped,
+                    onToggleEnabled = { toggleEnabledCalls++ },
+                    onEdit = {},
+                    onDelete = {},
+                    isSelectionMode = isSelectionMode,
+                    isSelected = isSelected,
+                    onToggleSelection = {
+                        toggleSelectionCalls++
+                        isSelected = !isSelected
+                    },
+                )
+            }
+        }
+
+        val row = composeRule.onNodeWithText("Office Mesh")
+        row
+            .assertIsSelectable()
+            .assertIsNotSelected()
+
+        composeRule
+            .onNodeWithTag("selection_checkbox", useUnmergedTree = true)
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.HideFromAccessibility))
+            .assert(SemanticsMatcher.keyNotDefined(SemanticsActions.OnClick))
+
+        row.performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(1, toggleSelectionCalls)
+        assertTrue(isSelected)
+        row.assertIsSelected()
+
+        // Normal mode does not expose multi-select state on the row and keeps RoundCheckbox toggleable.
+        isSelectionMode = false
+        composeRule.waitForIdle()
+
+        row.assert(SemanticsMatcher.keyNotDefined(SemanticsProperties.Selected))
+        composeRule
+            .onNode(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+            .assertIsToggleable()
+            .assertIsOn()
+            .performClick()
+        composeRule.waitForIdle()
+        assertEquals(1, toggleEnabledCalls)
+    }
+
+    @Test
+    fun tomlSegmentedControl_exposesTabRoleSelectedStateAndSelectableGroup() {
+        var mode by mutableStateOf(TomlIoMode.Import)
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                TomlSegmentedControl(
+                    mode = mode,
+                    palette = LightTomlPalette,
+                    onModeChange = { mode = it },
+                )
+            }
+        }
+
+        composeRule
+            .onNode(
+                SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup) and
+                    hasAnyChild(hasText("Import")),
+            ).assertExists()
+
+        val importTab = composeRule.onNodeWithText("Import")
+        val exportTab = composeRule.onNodeWithText("Export")
+
+        importTab
+            .assertIsSelectable()
+            .assertIsSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertHeightIsAtLeast(48.dp)
+        exportTab
+            .assertIsSelectable()
+            .assertIsNotSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertHeightIsAtLeast(48.dp)
+
+        exportTab.performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(TomlIoMode.Export, mode)
+        importTab.assertIsNotSelected()
+        exportTab.assertIsSelected()
+    }
+
+    @Test
+    fun batchImportReviewCard_zipRowsExposeCheckboxToggleableAndSingleClick() {
+        var selectedEntries by mutableStateOf(emptySet<String>())
+        val toggledEntries = mutableListOf<String>()
+        val items =
+            listOf(
+                BatchImportItem(
+                    entryName = "office.toml",
+                    networkName = "Office",
+                    enabled = true,
+                    status = BatchImportItemStatus.Ready,
+                    config = NetworkConfig(networkName = "Office"),
+                ),
+                BatchImportItem(
+                    entryName = "broken.toml",
+                    networkName = "Broken",
+                    enabled = false,
+                    status = BatchImportItemStatus.Error("Invalid TOML"),
+                    config = null,
+                ),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                BatchImportReviewCard(
+                    archiveName = "backup.zip",
+                    items = items,
+                    selectedEntries = selectedEntries,
+                    readyCount = 1,
+                    selectedReadyCount = selectedEntries.size,
+                    duplicatePolicy = BatchDuplicatePolicy.Skip,
+                    palette = LightTomlPalette,
+                    onDuplicatePolicyChange = {},
+                    onToggleEntry = { entry ->
+                        toggledEntries += entry
+                        selectedEntries =
+                            if (entry in selectedEntries) {
+                                selectedEntries - entry
+                            } else {
+                                selectedEntries + entry
+                            }
+                    },
+                    onToggleAll = {},
+                )
+            }
+        }
+
+        val readyRow = composeRule.onNodeWithText("Office")
+        readyRow
+            .assertIsToggleable()
+            .assertIsEnabled()
+            .assertIsOff()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+
+        readyRow.performClick()
+        composeRule.waitForIdle()
+
+        assertEquals(listOf("office.toml"), toggledEntries)
+        readyRow.assertIsOn()
+
+        val errorRow = composeRule.onNodeWithText("Broken")
+        errorRow
+            .assertIsToggleable()
+            .assertIsNotEnabled()
+            .assertIsOff()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Checkbox))
+
+        errorRow.performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf("office.toml"), toggledEntries)
+    }
+
+    @Test
+    fun logSourceSegmentAndStringListEditorRows_meet48dpTouchTargets() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                Column {
+                    LogSourceSegment(
+                        label = "App events",
+                        selected = true,
+                        onClick = {},
+                    )
+                    LogSourceSegment(
+                        label = "System logcat",
+                        selected = false,
+                        onClick = {},
+                    )
+                    StringListEditor(
+                        label = "Routes",
+                        items = listOf("10.0.0.0/24"),
+                        onChange = {},
+                        addButtonText = "Add route",
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onNodeWithText("App events")
+            .assertIsSelectable()
+            .assertIsSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertHeightIsAtLeast(48.dp)
+
+        composeRule
+            .onNodeWithText("System logcat")
+            .assertIsSelectable()
+            .assertIsNotSelected()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab))
+            .assertHeightIsAtLeast(48.dp)
+
+        composeRule
+            .onNodeWithText("10.0.0.0/24")
+            .assertHeightIsAtLeast(48.dp)
+    }
+
+    @Test
+    fun sharedHeaders_exposeHeadingSemantics() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                Column {
+                    BackTopBar(title = "DNS Settings", onBack = {})
+                    SettingsSectionLabel(title = "General")
+                    SectionHeader(title = "Saved networks")
+                    SectionHeader(
+                        title = "Connected peers",
+                        trailing = { Text("2") },
+                    )
+                }
+            }
+        }
+
+        val isHeading = SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+        composeRule.onNodeWithText("DNS Settings").assert(isHeading)
+        composeRule.onNodeWithText("General").assert(isHeading)
+        composeRule.onNodeWithText("Saved networks").assert(isHeading)
+        composeRule.onNodeWithText("Connected peers").assert(isHeading)
+    }
+
+    @Test
+    fun dynamicStatusBanners_exposePoliteLiveRegion() {
+        val politeLiveRegion = SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite)
+
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                Column {
+                    ValidationBanner(
+                        dotColor = LightTomlPalette.errorFg,
+                        bgColor = LightTomlPalette.errorBg,
+                        textColor = LightTomlPalette.errorFg,
+                        message = "Syntax error on line 2",
+                    )
+                    SplitTunnelVpnOffBanner(visible = true)
+                    MagicDnsStatusBanner(
+                        status = MagicDnsStatus.NoEnabledNetworks,
+                        onOpenNetworkEditor = {},
+                        onOpenNetworks = {},
+                    )
+                    ActiveExitNodeBannerCard(
+                        entries =
+                            listOf(
+                                ActiveExitNodeBanner(
+                                    savedNetworkId = "net-1",
+                                    networkName = "Office",
+                                    peerHostname = "gw-tokyo",
+                                    peerIp = "10.0.0.5",
+                                    status = ExitNodeEffectiveStatus.ACTIVE,
+                                ),
+                            ),
+                        allowLanAccess = false,
+                        onDisable = { _, _ -> },
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onAllNodes(politeLiveRegion)
+            .assertCountEquals(4)
     }
 
     private fun contrastRatio(
