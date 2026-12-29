@@ -137,6 +137,7 @@ import com.easytier.android.ui.components.SharedPulseProvider
 import com.easytier.android.ui.components.StatusDot
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.appSwitchColors
+import com.easytier.android.ui.components.dpadFocusRing
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberProxyModeEnabledFeedback
 import com.easytier.android.ui.components.rememberWithVpnPermission
@@ -2368,7 +2369,10 @@ internal fun StatusScreenContent(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Button(onClick = onRetry) {
+                                        Button(
+                                            onClick = onRetry,
+                                            modifier = Modifier.dpadFocusRing(shape = CircleShape),
+                                        ) {
                                             Text(stringResource(R.string.status_action_retry))
                                         }
                                         FlowRow(
@@ -2377,7 +2381,10 @@ internal fun StatusScreenContent(
                                         ) {
                                             val failedNetworkId = uiState.failedNetworkId
                                             if (failedNetworkId != null) {
-                                                FilledTonalButton(onClick = { onEditNetwork(failedNetworkId) }) {
+                                                FilledTonalButton(
+                                                    onClick = { onEditNetwork(failedNetworkId) },
+                                                    modifier = Modifier.dpadFocusRing(shape = CircleShape),
+                                                ) {
                                                     Icon(
                                                         Icons.Filled.Edit,
                                                         contentDescription = null,
@@ -2387,7 +2394,10 @@ internal fun StatusScreenContent(
                                                     Text(stringResource(R.string.status_action_edit_network))
                                                 }
                                             }
-                                            FilledTonalButton(onClick = onOpenLogs) {
+                                            FilledTonalButton(
+                                                onClick = onOpenLogs,
+                                                modifier = Modifier.dpadFocusRing(shape = CircleShape),
+                                            ) {
                                                 Icon(
                                                     AppIcons.Terminal,
                                                     contentDescription = null,
@@ -2458,7 +2468,10 @@ internal fun StatusScreenContent(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(10.dp),
                                     ) {
-                                        Button(onClick = onRetry) {
+                                        Button(
+                                            onClick = onRetry,
+                                            modifier = Modifier.dpadFocusRing(shape = CircleShape),
+                                        ) {
                                             Icon(
                                                 AppIcons.PowerSettingsNew,
                                                 contentDescription = null,
@@ -2467,7 +2480,10 @@ internal fun StatusScreenContent(
                                             Spacer(Modifier.width(8.dp))
                                             Text(stringResource(R.string.status_action_start))
                                         }
-                                        FilledTonalButton(onClick = onOpenNetworks) {
+                                        FilledTonalButton(
+                                            onClick = onOpenNetworks,
+                                            modifier = Modifier.dpadFocusRing(shape = CircleShape),
+                                        ) {
                                             Text(stringResource(R.string.status_action_open_networks))
                                         }
                                     }
@@ -2476,7 +2492,10 @@ internal fun StatusScreenContent(
 
                             !starting -> {
                                 {
-                                    FilledTonalButton(onClick = onOpenNetworks) {
+                                    FilledTonalButton(
+                                        onClick = onOpenNetworks,
+                                        modifier = Modifier.dpadFocusRing(shape = CircleShape),
+                                    ) {
                                         Text(stringResource(R.string.status_action_open_networks))
                                     }
                                 }
@@ -2604,7 +2623,10 @@ internal fun StatusScreenContent(
                                                     openSearch()
                                                 }
                                             },
-                                            modifier = Modifier.size(48.dp),
+                                            modifier =
+                                                Modifier
+                                                    .size(48.dp)
+                                                    .dpadFocusRing(shape = CircleShape),
                                         ) {
                                             Icon(
                                                 imageVector = if (isSearchExpanded) AppIcons.Close else Icons.Filled.Search,
@@ -2888,6 +2910,7 @@ private fun PeerFilterChipsRow(
             FilterChip(
                 selected = selected == type,
                 onClick = { onSelect(type) },
+                modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(8.dp)),
                 label = {
                     Text(
                         text = stringResource(labelRes),
@@ -3372,6 +3395,7 @@ internal fun PeerRow(
     Row(
         Modifier
             .fillMaxWidth()
+            .dpadFocusRing(shape = RoundedCornerShape(12.dp))
             .combinedClickable(
                 onClickLabel = viewPeerLabel,
                 onLongClickLabel = copyIpLabel,
@@ -3453,7 +3477,10 @@ internal fun PeerRow(
                 }
             IconButton(
                 onClick = onTogglePin,
-                modifier = Modifier.size(48.dp),
+                modifier =
+                    Modifier
+                        .size(48.dp)
+                        .dpadFocusRing(shape = CircleShape),
             ) {
                 Icon(
                     imageVector = if (peer.isPinned) AppIcons.PushPin else AppIcons.PushPinOutlined,

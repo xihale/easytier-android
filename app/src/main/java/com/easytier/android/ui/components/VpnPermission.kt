@@ -35,6 +35,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -45,11 +46,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.input.InputMode
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -58,6 +65,7 @@ import com.easytier.android.R
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
+import com.easytier.android.util.isTelevisionDevice
 import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -150,10 +158,23 @@ fun VpnPermissionRecoveryDialog(
     onUseProxyMode: (() -> Unit)? = null,
 ) {
     val statusColors = LocalStatusColors.current
+    val context = LocalContext.current
+    val inputModeManager = LocalInputModeManager.current
+    val primaryFocusRequester = remember { FocusRequester() }
     val isConflict = mode == VpnRecoveryMode.Conflict
+
+    LaunchedEffect(mode) {
+        if (inputModeManager.inputMode != InputMode.Touch || isTelevisionDevice(context)) {
+            try {
+                primaryFocusRequester.requestFocus()
+            } catch (_: IllegalStateException) {
+            }
+        }
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = true),
     ) {
         Surface(
             modifier =
@@ -226,7 +247,10 @@ fun VpnPermissionRecoveryDialog(
                 if (isConflict && onUseProxyMode != null) {
                     Surface(
                         onClick = onUseProxyMode,
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .dpadFocusRing(shape = MaterialTheme.shapes.medium),
                         shape = MaterialTheme.shapes.medium,
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
                         tonalElevation = 0.dp,
@@ -286,7 +310,12 @@ fun VpnPermissionRecoveryDialog(
 
                 Button(
                     onClick = if (isConflict) onOpenVpnSettings else onRetry,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .focusRequester(primaryFocusRequester)
+                            .dpadFocusRing(shape = MaterialTheme.shapes.medium)
+                            .testTag("vpn_recovery_primary_button"),
                     shape = MaterialTheme.shapes.medium,
                     contentPadding = PaddingValues(vertical = 12.dp, horizontal = 16.dp),
                     colors =
@@ -314,14 +343,20 @@ fun VpnPermissionRecoveryDialog(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = onDismiss) {
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.dpadFocusRing(shape = MaterialTheme.shapes.medium),
+                        ) {
                             Text(
                                 text = stringResource(R.string.common_cancel),
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        TextButton(onClick = onRetry) {
+                        TextButton(
+                            onClick = onRetry,
+                            modifier = Modifier.dpadFocusRing(shape = MaterialTheme.shapes.medium),
+                        ) {
                             Text(
                                 text = stringResource(R.string.vpn_recovery_try_again),
                                 style = MaterialTheme.typography.labelLarge,
@@ -335,7 +370,10 @@ fun VpnPermissionRecoveryDialog(
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        TextButton(onClick = onDismiss) {
+                        TextButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.dpadFocusRing(shape = MaterialTheme.shapes.medium),
+                        ) {
                             Text(
                                 text = stringResource(R.string.common_cancel),
                                 style = MaterialTheme.typography.labelLarge,

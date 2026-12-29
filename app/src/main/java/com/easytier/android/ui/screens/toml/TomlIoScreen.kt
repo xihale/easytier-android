@@ -157,6 +157,8 @@ import com.easytier.android.util.Format
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
 import com.easytier.android.util.SensitiveClipboard
+import com.easytier.android.util.hasCameraHardware
+import com.easytier.android.util.launchOpenDocumentSafely
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -1073,9 +1075,24 @@ fun TomlIoScreen(
                             onBatchDuplicatePolicyChange = { policy ->
                                 batchDuplicatePolicy = policy
                             },
-                            onScanQr = { showQrScanner = true },
+                            onScanQr = {
+                                if (hasCameraHardware(context)) {
+                                    showQrScanner = true
+                                } else {
+                                    haptics.reject()
+                                    toast(resources.getString(R.string.import_camera_unavailable_hint))
+                                }
+                            },
                             onPickFile = {
-                                openFileLauncher.launch(IMPORT_DOCUMENT_MIME_TYPES)
+                                launchOpenDocumentSafely(
+                                    context = context,
+                                    launcher = openFileLauncher,
+                                    mimeTypes = IMPORT_DOCUMENT_MIME_TYPES,
+                                    onUnavailable = {
+                                        haptics.reject()
+                                        toast(resources.getString(R.string.import_file_picker_unavailable_hint))
+                                    },
+                                )
                             },
                             onPasteClipboard = {
                                 coroutineScope.launch {

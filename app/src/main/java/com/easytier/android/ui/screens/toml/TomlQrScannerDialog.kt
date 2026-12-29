@@ -387,11 +387,17 @@ internal fun TomlQrScannerDialog(
         }
     }
 
+    val filePickerUnavailableHint = stringResource(R.string.import_file_picker_unavailable_hint)
+
     fun launchGalleryPicker() {
         if (isDecodingImage || hasCompleted.get()) return
-        pickImageLauncher.launch(
-            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
-        )
+        runCatching {
+            pickImageLauncher.launch(
+                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly),
+            )
+        }.onFailure {
+            inlineError = filePickerUnavailableHint
+        }
     }
 
     Dialog(

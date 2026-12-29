@@ -19,10 +19,17 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.InputMode
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -31,7 +38,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.easytier.android.R
 import com.easytier.android.ui.components.AppModalBottomSheet
+import com.easytier.android.ui.components.dpadFocusRing
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.hasCameraHardware
+import com.easytier.android.util.isTelevisionDevice
 
 /**
  * 统一添加网络底部弹窗：手动创建、扫码、导入文件、从 URL 导入与粘贴 TOML 五个清晰入口。
@@ -45,6 +55,8 @@ internal fun AddNetworkSheet(
     onImportUrl: () -> Unit = {},
     onCreateManual: () -> Unit,
     onPasteToml: () -> Unit,
+    isCameraAvailable: Boolean = hasCameraHardware(LocalContext.current),
+    onCameraUnavailable: (() -> Unit)? = null,
 ) {
     AppModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -52,7 +64,11 @@ internal fun AddNetworkSheet(
         AddNetworkSheetContent(
             onScanQr = {
                 onDismiss()
-                onScanQr()
+                if (isCameraAvailable) {
+                    onScanQr()
+                } else {
+                    onCameraUnavailable?.invoke() ?: onScanQr()
+                }
             },
             onImportFile = {
                 onDismiss()
@@ -83,6 +99,19 @@ internal fun AddNetworkSheetContent(
     onPasteToml: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val context = LocalContext.current
+    val inputModeManager = LocalInputModeManager.current
+    val firstActionFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        if (inputModeManager.inputMode != InputMode.Touch || isTelevisionDevice(context)) {
+            try {
+                firstActionFocusRequester.requestFocus()
+            } catch (_: IllegalStateException) {
+            }
+        }
+    }
+
     Column(
         modifier =
             modifier
@@ -109,6 +138,7 @@ internal fun AddNetworkSheetContent(
                 title = stringResource(R.string.networks_add_create_manual),
                 subtitle = stringResource(R.string.networks_add_create_manual_subtitle),
                 onClick = onCreateManual,
+                modifier = Modifier.focusRequester(firstActionFocusRequester),
             )
             NetworkActionRow(
                 icon = AppIcons.QrCodeScanner,
@@ -144,12 +174,15 @@ internal fun NetworkActionRow(
     title: String,
     subtitle: String,
     onClick: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
+    val rowShape = RoundedCornerShape(12.dp)
     Row(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .dpadFocusRing(shape = rowShape)
+                .clip(rowShape)
                 .clickable(role = Role.Button, onClick = onClick)
                 .heightIn(min = 56.dp)
                 .padding(horizontal = 8.dp, vertical = 12.dp),

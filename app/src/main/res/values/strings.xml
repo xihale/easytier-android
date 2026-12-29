@@ -1305,6 +1305,9 @@
     <string name="widget_preview_network_home_subtitle">运行中 · 10.144.0.1</string>
     <string name="widget_preview_network_office">办公实验网</string>
 
+    <!-- Android TV / 无文件选择器或无相机回退提示 -->
+    <string name="import_file_picker_unavailable_hint">当前设备无系统文件选择器，请改用「从 URL 导入」或「粘贴 TOML」</string>
+    <string name="import_camera_unavailable_hint">当前设备无可用相机，请改用「从 URL 导入」或「粘贴 TOML」</string>
     <!-- 安全与隐私（应用锁与防截屏） -->
     <string name="settings_security">安全与隐私</string>
     <string name="settings_keywords_security">security app lock biometric fingerprint face pin privacy screen protection screenshot recents quick controls tile 安全 隐私 应用锁 生物识别 指纹 面容 密码 防截屏 录屏 最近任务 快捷控制 磁贴 锁定 宽限</string>

@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -36,16 +37,19 @@ fun SettingRow(
     trailing: @Composable () -> Unit = {},
     onClick: (() -> Unit)? = null,
 ) {
+    val focusShape = RoundedCornerShape(12.dp)
     val rowModifier =
         if (onClick != null) {
             Modifier
                 .fillMaxWidth()
+                .dpadFocusRing(shape = focusShape)
                 .then(modifier)
                 .clickable(role = clickRole, onClick = onClick)
                 .padding(vertical = 14.dp, horizontal = 16.dp)
         } else {
             Modifier
                 .fillMaxWidth()
+                .dpadFocusRing(shape = focusShape)
                 .then(modifier)
                 .padding(vertical = 14.dp, horizontal = 16.dp)
         }

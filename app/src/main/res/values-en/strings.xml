@@ -1339,6 +1339,9 @@
     <string name="widget_preview_network_home_subtitle">Running · 10.144.0.1</string>
     <string name="widget_preview_network_office">Office Lab</string>
 
+    <!-- Android TV / missing file picker or camera fallback hints -->
+    <string name="import_file_picker_unavailable_hint">No file picker is available on this device. Use Import from URL or Paste TOML instead.</string>
+    <string name="import_camera_unavailable_hint">No camera is available on this device. Use Import from URL or Paste TOML instead.</string>
     <!-- Security & Privacy (App lock & Screen protection) -->
     <string name="settings_security">Security</string>
     <string name="settings_keywords_security">security app lock biometric fingerprint face pin privacy screen protection screenshot recents quick controls tile grace timer timeout</string>
