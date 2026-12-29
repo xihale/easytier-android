@@ -14,6 +14,7 @@ import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.StringRes
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
@@ -32,15 +33,12 @@ internal fun Service.safeStartForeground(
 ) {
     gate.markStartForegroundCalled()
     runCatching {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                notificationId,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            startForeground(notificationId, notification)
-        }
+        ServiceCompat.startForeground(
+            this,
+            notificationId,
+            notification,
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+        )
     }.onFailure { err ->
         val msg = "startForeground 受限降级为普通状态通知: ${err.message}"
         Log.w(logTag, msg)
