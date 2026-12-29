@@ -135,6 +135,7 @@ import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.SettingRow
 import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.TextInputDialog
+import com.easytier.android.ui.components.dpadFocusRing
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberWithVpnPermission
 import com.easytier.android.ui.icons.AppIcons
@@ -1244,7 +1245,10 @@ internal fun SettingsScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.weight(1f),
                     )
-                    IconButton(onClick = { searchActive = true }) {
+                    IconButton(
+                        onClick = { searchActive = true },
+                        modifier = Modifier.dpadFocusRing(shape = CircleShape),
+                    ) {
                         Icon(
                             Icons.Filled.Search,
                             stringResource(R.string.common_search),
@@ -2222,6 +2226,7 @@ internal fun AboutHeader(
         Spacer(Modifier.height(6.dp))
         Surface(
             onClick = onCopyVersion,
+            modifier = Modifier.dpadFocusRing(shape = CircleShape),
             color = MaterialTheme.colorScheme.secondaryContainer,
             shape = RoundedCornerShape(50),
         ) {

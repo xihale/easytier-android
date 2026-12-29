@@ -1295,4 +1295,8 @@
     <string name="widget_preview_network_home">Home Mesh</string>
     <string name="widget_preview_network_home_subtitle">Running · 10.144.0.1</string>
     <string name="widget_preview_network_office">Office Lab</string>
+
+    <!-- Android TV / missing file picker or camera fallback hints -->
+    <string name="import_file_picker_unavailable_hint">No file picker is available on this device. Use Import from URL or Paste TOML instead.</string>
+    <string name="import_camera_unavailable_hint">No camera is available on this device. Use Import from URL or Paste TOML instead.</string>
 </resources>

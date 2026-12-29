@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -56,6 +57,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.ModalBottomSheetProperties
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -72,16 +74,20 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
@@ -166,6 +172,36 @@ fun rememberHaptics(): AppHaptics {
     return remember(view) { AppHaptics(view) }
 }
 
+/**
+ * Android TV / 键盘 D-pad 焦点描边修饰符：仅在获得焦点时绘制主色描边，
+ * 触摸模式下保持透明无边框，不改变手机与平板的 Calm Instrument 视觉。
+ *
+ * 注意：需放在 clickable / toggleable / combinedClickable 等可获焦修饰符之前，
+ * 以便 [onFocusChanged] 正确捕获其焦点状态。
+ */
+@Composable
+fun Modifier.dpadFocusRing(
+    shape: Shape = RoundedCornerShape(12.dp),
+    borderWidth: Dp = 2.dp,
+    focusColor: Color = MaterialTheme.colorScheme.primary,
+    includeDescendants: Boolean = false,
+): Modifier {
+    var focused by remember { mutableStateOf(false) }
+    val borderColor by animateColorAsState(
+        targetValue = if (focused) focusColor else Color.Transparent,
+        animationSpec = tween(durationMillis = 150),
+        label = "dpadFocusRingColor",
+    )
+    return this
+        .onFocusChanged { state ->
+            focused = if (includeDescendants) state.hasFocus else state.isFocused
+        }.border(
+            width = borderWidth,
+            color = borderColor,
+            shape = shape,
+        )
+}
+
 /** 统一卡片外观：扁平纯净（无阴影、无描边），16dp 圆角，靠与画布的明度差自然分层。 */
 @Composable
 fun AppCard(
@@ -187,7 +223,10 @@ fun AppCard(
     if (onClick != null) {
         Card(
             onClick = onClick,
-            modifier = modifier.fillMaxWidth(),
+            modifier =
+                modifier
+                    .fillMaxWidth()
+                    .dpadFocusRing(shape = MaterialTheme.shapes.large),
             shape = MaterialTheme.shapes.large,
             colors = colors,
             elevation = elevation,
@@ -353,7 +392,10 @@ fun BackTopBar(
                 .padding(horizontal = 4.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = onBack) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.dpadFocusRing(shape = CircleShape),
+        ) {
             Icon(
                 Icons.AutoMirrored.Filled.ArrowBack,
                 contentDescription = stringResource(R.string.common_back),
@@ -713,10 +755,13 @@ fun InlineSearchBar(
                 .padding(horizontal = 4.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(onClick = {
-            keyboard?.hide()
-            onClose()
-        }) {
+        IconButton(
+            onClick = {
+                keyboard?.hide()
+                onClose()
+            },
+            modifier = Modifier.dpadFocusRing(shape = CircleShape),
+        ) {
             Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.common_back))
         }
         Surface(
@@ -769,7 +814,10 @@ fun InlineSearchBar(
                 if (query.isNotEmpty()) {
                     IconButton(
                         onClick = { onQueryChange("") },
-                        modifier = Modifier.size(48.dp),
+                        modifier =
+                            Modifier
+                                .size(48.dp)
+                                .dpadFocusRing(shape = CircleShape),
                     ) {
                         Icon(
                             Icons.Filled.Close,
@@ -851,6 +899,7 @@ fun CollapsibleCardSection(
                 modifier =
                     Modifier
                         .fillMaxWidth()
+                        .dpadFocusRing(shape = MaterialTheme.shapes.large)
                         .semantics { stateDescription = stateDesc }
                         .clickable(role = Role.Button, onClick = onToggle)
                         .padding(horizontal = 16.dp, vertical = 14.dp),
@@ -914,6 +963,7 @@ fun AppModalBottomSheet(
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 0.dp,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = true),
         dragHandle = {
             BottomSheetDefaults.DragHandle(
                 color = MaterialTheme.colorScheme.outlineVariant,

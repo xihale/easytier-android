@@ -81,6 +81,7 @@ import com.easytier.android.core.toml.TomlZipCodec
 import com.easytier.android.core.vpn.AutoTunnelTileService
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.NetworksRepository
+import com.easytier.android.ui.components.dpadFocusRing
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.nav.TopDestination
@@ -885,6 +886,7 @@ private fun TopLevelTabShell(
                         onClick = {
                             tabsNavController.navigateTopLevel(route)
                         },
+                        modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(12.dp)),
                         colors = itemColors,
                         icon = {
                             Icon(

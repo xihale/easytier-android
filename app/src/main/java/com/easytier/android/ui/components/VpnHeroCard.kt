@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -78,7 +79,10 @@ fun ServiceHeroCard(
         modifier =
             modifier
                 .fillMaxWidth()
-                .clip(shape)
+                .dpadFocusRing(
+                    shape = shape,
+                    includeDescendants = onClick == null,
+                ).clip(shape)
                 .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier),
         shape = shape,
         color = MaterialTheme.colorScheme.surface,
@@ -150,7 +154,10 @@ fun ServiceHeroCard(
                         onToggle(it)
                     },
                     colors = appSwitchColors(),
-                    modifier = Modifier.semantics { contentDescription = serviceLabel },
+                    modifier =
+                        Modifier
+                            .dpadFocusRing(shape = CircleShape)
+                            .semantics { contentDescription = serviceLabel },
                 )
             }
 

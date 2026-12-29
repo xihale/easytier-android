@@ -141,6 +141,7 @@ import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.ServiceHeroCard
 import com.easytier.android.ui.components.SkeletonBox
 import com.easytier.android.ui.components.appSecondaryIconTint
+import com.easytier.android.ui.components.dpadFocusRing
 import com.easytier.android.ui.components.rememberFirstStartNotificationRequester
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.components.rememberProxyModeEnabledFeedback
@@ -165,6 +166,9 @@ import com.easytier.android.ui.screens.toml.localConfigImportErrorMessage
 import com.easytier.android.ui.screens.toml.suggestUniqueNetworkName
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
+import com.easytier.android.util.hasCameraHardware
+import com.easytier.android.util.isTelevisionDevice
+import com.easytier.android.util.launchOpenDocumentSafely
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -796,7 +800,28 @@ fun NetworksScreen(
 
     val launchImportFile: () -> Unit = {
         if (!isImportingFile) {
-            openFileLauncher.launch(IMPORT_DOCUMENT_MIME_TYPES)
+            launchOpenDocumentSafely(
+                context = context,
+                launcher = openFileLauncher,
+                mimeTypes = IMPORT_DOCUMENT_MIME_TYPES,
+                onUnavailable = {
+                    haptics.reject()
+                    showSnack(resources.getString(R.string.import_file_picker_unavailable_hint))
+                },
+            )
+        }
+    }
+
+    val onCameraUnavailable: () -> Unit = {
+        haptics.reject()
+        showSnack(resources.getString(R.string.import_camera_unavailable_hint))
+    }
+
+    val launchQrScanner: () -> Unit = {
+        if (hasCameraHardware(context)) {
+            showQrScanner = true
+        } else {
+            onCameraUnavailable()
         }
     }
 
@@ -858,7 +883,7 @@ fun NetworksScreen(
         },
         onOpenAddSheet = { showAddSheet = true },
         onCreateNetwork = onCreateNetwork,
-        onScanQr = { showQrScanner = true },
+        onScanQr = launchQrScanner,
         onImportFile = launchImportFile,
         onOpenGuide = openGuide,
         onToggleEnabled = { network, enabled -> vm.setEnabled(network, enabled) },
@@ -957,7 +982,8 @@ fun NetworksScreen(
     if (showAddSheet) {
         AddNetworkSheet(
             onDismiss = { showAddSheet = false },
-            onScanQr = { showQrScanner = true },
+            onScanQr = launchQrScanner,
+            onCameraUnavailable = onCameraUnavailable,
             onImportFile = launchImportFile,
             onImportUrl = {
                 urlImportInitialUrl = ""
@@ -1293,7 +1319,10 @@ internal fun NetworksScreenContent(
                     shape = CircleShape,
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(56.dp),
+                    modifier =
+                        Modifier
+                            .size(56.dp)
+                            .dpadFocusRing(shape = CircleShape),
                 ) {
                     Icon(
                         imageVector = Icons.Filled.Add,
@@ -1386,7 +1415,10 @@ internal fun NetworksScreenContent(
                                                     if (!showInlineSearchBar) {
                                                         IconButton(
                                                             onClick = onOpenSearch,
-                                                            modifier = Modifier.testTag("networks_search_button"),
+                                                            modifier =
+                                                                Modifier
+                                                                    .dpadFocusRing(shape = CircleShape)
+                                                                    .testTag("networks_search_button"),
                                                         ) {
                                                             Icon(
                                                                 imageVector = Icons.Filled.Search,
@@ -1399,7 +1431,10 @@ internal fun NetworksScreenContent(
                                                     Box {
                                                         IconButton(
                                                             onClick = { sortMenuExpanded = true },
-                                                            modifier = Modifier.testTag("networks_sort_button"),
+                                                            modifier =
+                                                                Modifier
+                                                                    .dpadFocusRing(shape = CircleShape)
+                                                                    .testTag("networks_sort_button"),
                                                         ) {
                                                             Icon(
                                                                 imageVector = AppIcons.Sort,
@@ -2291,6 +2326,8 @@ internal fun NetworkRow(
 
     val currentOnDelete by rememberUpdatedState(onDelete)
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val swipeGesturesEnabled = !isSelectionMode && !isTelevisionDevice(context)
     // 左滑越过阈值触发删除确认后立即 reset，松手自动回弹到 Settled
     val dismissState = rememberSwipeToDismissBoxState()
     LaunchedEffect(dismissState) {
@@ -2334,8 +2371,8 @@ internal fun NetworkRow(
         SwipeToDismissBox(
             state = dismissState,
             enableDismissFromStartToEnd = false,
-            enableDismissFromEndToStart = !isSelectionMode,
-            gesturesEnabled = !isSelectionMode,
+            enableDismissFromEndToStart = swipeGesturesEnabled,
+            gesturesEnabled = swipeGesturesEnabled,
             onDismiss = { direction ->
                 if (isSelectionMode || direction != SwipeToDismissBoxValue.EndToStart) return@SwipeToDismissBox
                 currentOnDelete()
@@ -2391,6 +2428,7 @@ internal fun NetworkRow(
                     Modifier
                         .fillMaxWidth()
                         .background(rowBackgroundColor)
+                        .dpadFocusRing(shape = RoundedCornerShape(12.dp))
                         .semantics {
                             if (isSelectionMode) {
                                 selected = isSelected
@@ -2448,7 +2486,10 @@ internal fun NetworkRow(
                     Box {
                         IconButton(
                             onClick = { menuExpanded = true },
-                            modifier = Modifier.size(48.dp),
+                            modifier =
+                                Modifier
+                                    .size(48.dp)
+                                    .dpadFocusRing(shape = CircleShape),
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.MoreVert,
@@ -2462,6 +2503,7 @@ internal fun NetworkRow(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
                         ) {
                             DropdownMenuItem(
+                                modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(8.dp)),
                                 text = { Text(stringResource(R.string.common_edit)) },
                                 leadingIcon = {
                                     Icon(
@@ -2476,6 +2518,7 @@ internal fun NetworkRow(
                                 },
                             )
                             DropdownMenuItem(
+                                modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(8.dp)),
                                 text = { Text(stringResource(R.string.networks_selection_duplicate)) },
                                 leadingIcon = {
                                     Icon(
@@ -2490,6 +2533,7 @@ internal fun NetworkRow(
                                 },
                             )
                             DropdownMenuItem(
+                                modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(8.dp)),
                                 text = { Text(stringResource(R.string.common_export)) },
                                 leadingIcon = {
                                     Icon(
@@ -2504,6 +2548,7 @@ internal fun NetworkRow(
                                 },
                             )
                             DropdownMenuItem(
+                                modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(8.dp)),
                                 text = { Text(stringResource(R.string.networks_row_select)) },
                                 leadingIcon = {
                                     Icon(
@@ -2518,6 +2563,7 @@ internal fun NetworkRow(
                                 },
                             )
                             DropdownMenuItem(
+                                modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(8.dp)),
                                 text = {
                                     Text(
                                         text = stringResource(R.string.common_delete),
@@ -2622,6 +2668,7 @@ internal fun RoundCheckbox(
     Box(
         modifier
             .size(48.dp)
+            .dpadFocusRing(shape = CircleShape)
             .then(
                 if (onCheckedChange != null) {
                     Modifier.toggleable(
@@ -2691,7 +2738,10 @@ private fun NetworksEmptyOnboarding(
             hint = stringResource(R.string.networks_empty_hint),
         )
         Spacer(Modifier.height(20.dp))
-        Button(onClick = onCreateNetwork) {
+        Button(
+            onClick = onCreateNetwork,
+            modifier = Modifier.dpadFocusRing(shape = CircleShape),
+        ) {
             Icon(Icons.Filled.Add, null, Modifier.size(18.dp))
             Text(
                 text = stringResource(R.string.networks_empty_create_button),
@@ -2722,12 +2772,16 @@ private fun NetworksEmptyOnboarding(
             }
         }
         Spacer(Modifier.height(8.dp))
-        TextButton(onClick = onOpenAddSheet) {
+        TextButton(
+            onClick = onOpenAddSheet,
+            modifier = Modifier.dpadFocusRing(shape = CircleShape),
+        ) {
             Text(text = stringResource(R.string.networks_empty_more_import_options))
         }
         Spacer(Modifier.height(12.dp))
         OutlinedButton(
             onClick = onOpenGuide,
+            modifier = Modifier.dpadFocusRing(shape = CircleShape),
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         ) {
             Icon(

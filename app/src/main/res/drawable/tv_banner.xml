@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="320dp"
+    android:height="180dp"
+    android:viewportWidth="320"
+    android:viewportHeight="180">
+
+    <!-- Dark Calm Instrument background -->
+    <path
+        android:fillColor="#15171C"
+        android:pathData="M0,0h320v180h-320z" />
+
+    <!-- Subtle inner border for launcher card contrast -->
+    <path
+        android:strokeColor="#232730"
+        android:strokeWidth="2"
+        android:pathData="M1,1h318v178h-318z" />
+
+    <!-- Subtle blue glow behind the emblem -->
+    <path
+        android:fillColor="#17325E"
+        android:fillAlpha="0.55"
+        android:pathData="M78,90m-44,0a44,44 0,1 1,88 0a44,44 0,1 1,-88 0" />
+
+    <!-- EasyTier brand emblem (scaled from ic_launcher_foreground.xml, centered at 78,90) -->
+    <group
+        android:translateX="22"
+        android:translateY="34"
+        android:scaleX="0.109375"
+        android:scaleY="0.109375">
+        <path
+            android:fillColor="#5B9BFF"
+            android:pathData="M512,512m-100,0a100,100 0,1 1,200 0a100,100 0,1 1,-200 0" />
+        <path
+            android:strokeColor="#03DAC6"
+            android:strokeWidth="80"
+            android:strokeLineCap="round"
+            android:pathData="M512,280 A232,232 0 0,1 713,396" />
+        <path
+            android:strokeColor="#03DAC6"
+            android:strokeWidth="80"
+            android:strokeLineCap="round"
+            android:pathData="M311,628 A232,232 0 0,1 311,396" />
+        <path
+            android:strokeColor="#03DAC6"
+            android:strokeWidth="80"
+            android:strokeLineCap="round"
+            android:pathData="M713,628 A232,232 0 0,1 512,744" />
+    </group>
+
+    <!-- Geometric vector wordmark: "EasyTier" (cap height 72..106, x-height 82..106) -->
+    <group
+        android:translateX="0"
+        android:translateY="1">
+        <!-- E -->
+        <path
+            android:strokeColor="#F3F4F6"
+            android:strokeWidth="4.2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M150,72 L134,72 L134,104 L150,104 M134,88 L147,88" />
+        <!-- a -->
+        <path
+            android:strokeColor="#F3F4F6"
+            android:strokeWidth="3.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M158,85 C160,81 169,81 171,85 L171,104 M171,92 C167,90 158,91 157,97 C156,103 165,106 171,100" />
+        <!-- s -->
+        <path
+            android:strokeColor="#F3F4F6"
+            android:strokeWidth="3.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M192,85 C190,81 180,81 179,86 C178,91 192,91 192,98 C192,104 181,105 178,101" />
+        <!-- y -->
+        <path
+            android:strokeColor="#F3F4F6"
+            android:strokeWidth="3.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M199,82 L206,102 L213,82 M206,102 L202,112" />
+        <!-- T -->
+        <path
+            android:strokeColor="#F3F4F6"
+            android:strokeWidth="4.2"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M219,72 L239,72 M229,72 L229,104" />
+        <!-- i -->
+        <path
+            android:strokeColor="#F3F4F6"
+            android:strokeWidth="3.8"
+            android:strokeLineCap="round"
+            android:pathData="M247,82 L247,104" />
+        <path
+            android:fillColor="#03DAC6"
+            android:pathData="M247,73m-2.5,0a2.5,2.5 0,1 1,5 0a2.5,2.5 0,1 1,-5 0" />
+        <!-- e -->
+        <path
+            android:strokeColor="#F3F4F6"
+            android:strokeWidth="3.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M256,93 L271,93 C271,85 267,82 263,82 C258,82 255,86 255,93 C255,100 259,104 264,104 C267,104 269,103 271,101" />
+        <!-- r -->
+        <path
+            android:strokeColor="#F3F4F6"
+            android:strokeWidth="3.8"
+            android:strokeLineCap="round"
+            android:strokeLineJoin="round"
+            android:pathData="M279,82 L279,104 M279,89 C281,84 285,82 289,82" />
+    </group>
+</vector>

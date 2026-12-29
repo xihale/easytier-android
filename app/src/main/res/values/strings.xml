@@ -1261,4 +1261,8 @@
     <string name="widget_preview_network_home">家庭组网</string>
     <string name="widget_preview_network_home_subtitle">运行中 · 10.144.0.1</string>
     <string name="widget_preview_network_office">办公实验网</string>
+
+    <!-- Android TV / 无文件选择器或无相机回退提示 -->
+    <string name="import_file_picker_unavailable_hint">当前设备无系统文件选择器，请改用「从 URL 导入」或「粘贴 TOML」</string>
+    <string name="import_camera_unavailable_hint">当前设备无可用相机，请改用「从 URL 导入」或「粘贴 TOML」</string>
 </resources>
