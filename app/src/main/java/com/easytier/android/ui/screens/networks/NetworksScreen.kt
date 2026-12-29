@@ -98,11 +98,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.toggleableState
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.SpanStyle
@@ -2058,7 +2063,7 @@ private fun NetworksHeroItem(
 
 /** 首页活跃出口节点横幅：展示当前生效的远端出口节点或本机出口节点托管状态与一键关闭/停止按钮。 */
 @Composable
-private fun ActiveExitNodeBannerCard(
+internal fun ActiveExitNodeBannerCard(
     entries: List<ActiveExitNodeBanner>,
     allowLanAccess: Boolean,
     pendingExitNodeNetworks: Set<String> = emptySet(),
@@ -2072,7 +2077,10 @@ private fun ActiveExitNodeBannerCard(
     val showLanAllowedBadge =
         allowLanAccess && entries.any { !it.isHostingExitNode && it.status == ExitNodeEffectiveStatus.ACTIVE }
     AppCard(
-        modifier = Modifier.testTag("networks_active_exit_node_banner"),
+        modifier =
+            Modifier
+                .testTag("networks_active_exit_node_banner")
+                .semantics { liveRegion = LiveRegionMode.Polite },
     ) {
         Column(
             modifier =
@@ -2261,7 +2269,7 @@ private fun ActiveExitNodeBannerCard(
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun NetworkRow(
+internal fun NetworkRow(
     network: SavedNetwork,
     status: NetworkRowStatus,
     onToggleEnabled: (Boolean) -> Unit,
@@ -2349,9 +2357,7 @@ private fun NetworkRow(
             Modifier
                 .fillMaxWidth()
                 .semantics {
-                    if (isSelectionMode) {
-                        selected = isSelected
-                    } else {
+                    if (!isSelectionMode) {
                         customActions =
                             listOf(
                                 CustomAccessibilityAction(editAction) {
@@ -2438,7 +2444,11 @@ private fun NetworkRow(
                     Modifier
                         .fillMaxWidth()
                         .background(rowBackgroundColor)
-                        .combinedClickable(
+                        .semantics {
+                            if (isSelectionMode) {
+                                selected = isSelected
+                            }
+                        }.combinedClickable(
                             onClick = if (isSelectionMode) onToggleSelection else onEdit,
                             onLongClick = {
                                 haptics.heavy()
@@ -2608,7 +2618,13 @@ internal fun SelectionCheckbox(
         label = "selectionCheckboxStroke",
     )
     Box(
-        modifier = modifier.size(48.dp).testTag("selection_checkbox"),
+        modifier =
+            modifier
+                .size(48.dp)
+                .clearAndSetSemantics {
+                    hideFromAccessibility()
+                    testTag = "selection_checkbox"
+                },
         contentAlignment = Alignment.Center,
     ) {
         Box(

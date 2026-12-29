@@ -68,7 +68,9 @@ import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -1229,7 +1231,7 @@ internal fun BatchHostsEditDialog(
 }
 
 @Composable
-private fun MagicDnsStatusBanner(
+internal fun MagicDnsStatusBanner(
     status: MagicDnsStatus,
     onOpenNetworkEditor: (String) -> Unit,
     onOpenNetworks: () -> Unit,
@@ -1333,7 +1335,10 @@ private fun MagicDnsStatusBanner(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .semantics { liveRegion = LiveRegionMode.Polite },
         shape = RoundedCornerShape(16.dp),
         color = containerColor,
         tonalElevation = 0.dp,

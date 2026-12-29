@@ -1096,7 +1096,7 @@ private fun LogSourceSegmentedControl(
 }
 
 @Composable
-private fun LogSourceSegment(
+internal fun LogSourceSegment(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
@@ -1125,7 +1125,7 @@ private fun LogSourceSegment(
     Box(
         modifier =
             modifier
-                .defaultMinSize(minHeight = 40.dp)
+                .defaultMinSize(minHeight = 48.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(bgColor)
                 .selectable(

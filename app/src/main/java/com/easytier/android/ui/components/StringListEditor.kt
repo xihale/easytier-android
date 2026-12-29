@@ -109,7 +109,7 @@ fun StringListEditor(
                         modifier =
                             Modifier
                                 .fillMaxWidth()
-                                .defaultMinSize(minHeight = 46.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                                 .clickable(onClickLabel = editLabel) { editingIndex = index }
                                 .padding(
                                     start = if (embedded) 0.dp else 14.dp,
