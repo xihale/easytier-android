@@ -9,7 +9,6 @@ import android.widget.Toast
 import androidx.glance.GlanceId
 import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
-import androidx.glance.appwidget.updateAll
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
@@ -52,8 +51,6 @@ internal interface WidgetActionDependencies {
     )
 
     fun getString(resId: Int): String
-
-    suspend fun refreshWidgets()
 }
 
 internal class AppWidgetActionDependencies(
@@ -139,56 +136,49 @@ internal class AppWidgetActionDependencies(
 
     override fun getString(resId: Int): String = context.getString(resId)
 
-    override suspend fun refreshWidgets() {
-        runCatching { EasyTierGlanceWidget().updateAll(context) }
-            .onFailure { err -> Log.w(TAG, "Failed to refresh Glance widgets", err) }
-    }
-
     companion object {
         private const val TAG = "EasyTierWidgetActions"
     }
 }
 
 internal object WidgetActionHandler {
-    suspend fun handleGlobalToggle(deps: WidgetActionDependencies) {
+    suspend fun handleGlobalToggle(deps: WidgetActionDependencies): Boolean {
         if (deps.isServiceActive) {
             deps.stopService()
-            deps.refreshWidgets()
-            return
+            return true
         }
         val enabled = deps.getSavedNetworks().filter { it.enabled }
         if (enabled.isEmpty()) {
             deps.showToast(deps.getString(R.string.tile_no_network), longDuration = false)
             deps.launchMainActivity()
-            deps.refreshWidgets()
-            return
+            return false
         }
         val preconditionError = deps.checkStartPreconditions(enabled)
         if (preconditionError != null) {
             deps.showToast(preconditionError, longDuration = true)
-            deps.refreshWidgets()
-            return
+            return false
         }
         if (deps.isVpnEnabled() && deps.needsVpnPermission() != null) {
             deps.launchVpnPermissionTrampoline(targetNetworkName = null)
             deps.showToast(deps.getString(R.string.tile_need_vpn_permission), longDuration = true)
-            return
+            return false
         }
-        deps.startService(enabled).onFailure { err ->
+        val result = deps.startService(enabled)
+        result.onFailure { err ->
             deps.showToast(
                 err.message ?: deps.getString(R.string.editor_err_start_failed),
                 longDuration = true,
             )
         }
-        deps.refreshWidgets()
+        return result.isSuccess
     }
 
     suspend fun handleNetworkToggle(
         deps: WidgetActionDependencies,
         networkId: String,
         nowMs: Long = System.currentTimeMillis(),
-    ) {
-        val network = deps.getSavedNetwork(networkId) ?: return
+    ): Boolean {
+        val network = deps.getSavedNetwork(networkId) ?: return false
         val newEnabled = !network.enabled
         val updated = network.copy(enabled = newEnabled, updatedAt = nowMs)
 
@@ -197,8 +187,7 @@ internal object WidgetActionHandler {
                 val preconditionError = deps.checkStartPreconditions(listOf(updated))
                 if (preconditionError != null) {
                     deps.showToast(preconditionError, longDuration = true)
-                    deps.refreshWidgets()
-                    return
+                    return false
                 }
                 deps.saveNetwork(updated)
                 if (deps.isVpnEnabled() && deps.needsVpnPermission() != null) {
@@ -214,7 +203,7 @@ internal object WidgetActionHandler {
         } else {
             deps.saveNetwork(updated)
         }
-        deps.refreshWidgets()
+        return true
     }
 }
 
@@ -229,8 +218,9 @@ internal class ToggleGlobalVpnAction : ActionCallback {
         parameters: ActionParameters,
     ) {
         val app = context.applicationContext as? EasyTierApp ?: return
-        EasyTierWidgetUpdater.ensureStarted(context)
-        WidgetActionHandler.handleGlobalToggle(AppWidgetActionDependencies(context, app))
+        val updaterWasReady = EasyTierWidgetUpdater.isRunning && EasyTierWidgetUpdater.cachedSnapshot() != null
+        val mutated = WidgetActionHandler.handleGlobalToggle(AppWidgetActionDependencies(context, app))
+        EasyTierWidgetUpdater.ensureStarted(context, skipInitialEmission = !mutated || updaterWasReady)
     }
 }
 
@@ -245,8 +235,9 @@ internal class ToggleNetworkAction : ActionCallback {
     ) {
         val networkId = parameters[KEY_NETWORK_ID] ?: return
         val app = context.applicationContext as? EasyTierApp ?: return
-        EasyTierWidgetUpdater.ensureStarted(context)
-        WidgetActionHandler.handleNetworkToggle(AppWidgetActionDependencies(context, app), networkId)
+        val updaterWasReady = EasyTierWidgetUpdater.isRunning && EasyTierWidgetUpdater.cachedSnapshot() != null
+        val mutated = WidgetActionHandler.handleNetworkToggle(AppWidgetActionDependencies(context, app), networkId)
+        EasyTierWidgetUpdater.ensureStarted(context, skipInitialEmission = !mutated || updaterWasReady)
     }
 
     companion object {

@@ -4,6 +4,7 @@ import com.easytier.android.EasyTierApp
 import com.easytier.android.core.engine.InstanceState
 import com.easytier.android.core.vpn.ServiceLifecycleState
 import com.easytier.android.data.model.SavedNetwork
+import kotlinx.coroutines.flow.first
 
 internal enum class WidgetStatus {
     NO_NETWORK,
@@ -146,6 +147,9 @@ internal fun resolveWidgetSnapshot(
     )
 }
 
+internal suspend fun loadWidgetSnapshot(app: EasyTierApp): WidgetSnapshot =
+    EasyTierWidgetUpdater.cachedSnapshot() ?: readWidgetSnapshot(app)
+
 /**
  * 读取小组件所需的最新状态快照。
  * 服务未初始化时绝不构造 [com.easytier.android.core.vpn.VpnController] 或
@@ -153,7 +157,7 @@ internal fun resolveWidgetSnapshot(
  */
 internal suspend fun readWidgetSnapshot(app: EasyTierApp): WidgetSnapshot {
     val container = app.container
-    val savedNetworks = container.networksRepository.getAll()
+    val savedNetworks = container.networksRepository.networks.first()
     val runtime =
         if (container.isVpnControllerInitialized) {
             val controller = container.vpnController

@@ -69,7 +69,7 @@ class EasyTierGlanceWidget : GlanceAppWidget() {
         val app = context.applicationContext as? EasyTierApp
         val snapshot =
             if (app != null) {
-                readWidgetSnapshot(app)
+                loadWidgetSnapshot(app)
             } else {
                 WidgetSnapshot(
                     serviceActive = false,
