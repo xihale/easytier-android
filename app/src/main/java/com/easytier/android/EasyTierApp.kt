@@ -399,7 +399,9 @@ class EasyTierApp : Application() {
                                 container.vpnController.onAppForeground()
                             }
                         }
-                        if (!skipAppLockForeground && (activity is MainActivity || (containerLazy.isInitialized() && container.isAppLockManagerInitialized))) {
+                        if (!skipAppLockForeground &&
+                            (activity is MainActivity || (containerLazy.isInitialized() && container.isAppLockManagerInitialized))
+                        ) {
                             container.appLockManager.onAppForeground()
                         }
                     }
