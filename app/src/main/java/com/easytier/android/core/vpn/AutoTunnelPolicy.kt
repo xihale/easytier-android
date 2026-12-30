@@ -139,10 +139,14 @@ internal val DEFAULT_SCREEN_SLEEP_SNAPSHOT =
 internal data class AutoTunnelConfig(
     val enabled: Boolean = false,
     val trustedWifiSsids: Set<String> = emptySet(),
+    val wifiSsidNetworkMappings: Map<String, String> = emptyMap(),
     val useWildcards: Boolean = false,
     val connectOnUntrustedWifi: Boolean = true,
+    val untrustedWifiNetworkId: String? = null,
     val connectOnMobileData: Boolean = true,
+    val mobileDataNetworkId: String? = null,
     val connectOnEthernet: Boolean = false,
+    val ethernetNetworkId: String? = null,
     val stopOnNoInternet: Boolean = true,
     val pauseOnCaptivePortal: Boolean = true,
     val wifiStopDelaySec: Int = DEFAULT_WIFI_STOP_DELAY_SEC,
@@ -165,10 +169,14 @@ internal data class AutoTunnelConfig(
             AutoTunnelConfig(
                 enabled = settings.autoTunnelEnabled,
                 trustedWifiSsids = settings.trustedWifiSsids,
+                wifiSsidNetworkMappings = settings.wifiSsidNetworkMappings,
                 useWildcards = settings.autoTunnelUseWildcards,
                 connectOnUntrustedWifi = settings.autoTunnelOnUntrustedWifi,
+                untrustedWifiNetworkId = settings.autoTunnelUntrustedWifiNetworkId,
                 connectOnMobileData = settings.autoTunnelOnMobileData,
+                mobileDataNetworkId = settings.autoTunnelMobileDataNetworkId,
                 connectOnEthernet = settings.autoTunnelOnEthernet,
+                ethernetNetworkId = settings.autoTunnelEthernetNetworkId,
                 stopOnNoInternet = settings.autoTunnelStopOnNoInternet,
                 pauseOnCaptivePortal = settings.autoTunnelPauseOnCaptivePortal,
                 wifiStopDelaySec = settings.autoTunnelWifiStopDelaySec.coerceIn(MIN_WIFI_STOP_DELAY_SEC, MAX_WIFI_STOP_DELAY_SEC),
@@ -226,7 +234,9 @@ internal enum class AutoTunnelBlockReason {
 
 /** 自动隧道纯决策输出。 */
 internal sealed interface AutoTunnelDecision {
-    data object StartVpn : AutoTunnelDecision
+    data class StartVpn(
+        val targetNetworkId: String? = null,
+    ) : AutoTunnelDecision
 
     data class StopVpn(
         val delaySeconds: Int,
@@ -271,11 +281,15 @@ private fun evaluateStartBranch(
     config: AutoTunnelConfig,
     network: AutoTunnelNetworkState,
     vpnRunning: Boolean,
+    activeTargetNetworkId: String?,
+    targetNetworkId: String?,
     isSleeping: Boolean,
     screenSleep: ScreenSleepSnapshot,
     minuteOfDay: Int,
-): AutoTunnelDecision =
-    when {
+): AutoTunnelDecision {
+    val normalizedTarget = targetNetworkId?.trim()?.takeIf { it.isNotEmpty() }
+    val normalizedActive = activeTargetNetworkId?.trim()?.takeIf { it.isNotEmpty() }
+    return when {
         isSleeping -> {
             AutoTunnelDecision.Skip("sleeping")
         }
@@ -288,14 +302,15 @@ private fun evaluateStartBranch(
             AutoTunnelDecision.Skip(AUTO_TUNNEL_SKIP_SCREEN_OFF_DEFERRED)
         }
 
-        !vpnRunning -> {
-            AutoTunnelDecision.StartVpn
+        !vpnRunning || normalizedActive != normalizedTarget -> {
+            AutoTunnelDecision.StartVpn(targetNetworkId = normalizedTarget)
         }
 
         else -> {
             AutoTunnelDecision.Skip("already_running")
         }
     }
+}
 
 /**
  * 纯函数：根据自动隧道规则、当前网络快照、VPN 运行态、休眠态、息屏/时段状态与手动覆盖标记计算下一步动作。
@@ -309,6 +324,7 @@ internal fun evaluateAutoTunnelDecision(
     wasOnWifi: Boolean = false,
     screenSleep: ScreenSleepSnapshot = DEFAULT_SCREEN_SLEEP_SNAPSHOT,
     minuteOfDay: Int = 0,
+    activeTargetNetworkId: String? = null,
 ): AutoTunnelDecision {
     if (!config.enabled) {
         return AutoTunnelDecision.Skip("disabled")
@@ -367,6 +383,11 @@ internal fun evaluateAutoTunnelDecision(
     return when (network.transport) {
         NetworkTransport.WIFI -> {
             val ssid = if (network.locationPermissionGranted) network.normalizedSsid else null
+            val mappedNetworkId =
+                ssid
+                    ?.let { config.wifiSsidNetworkMappings[it] }
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
             if (!network.locationPermissionGranted || ssid == null) {
                 // 位置权限被拒绝/回收或无法读取 SSID 时，安全降级为仅传输层模式：不对 Wi-Fi 盲目启停
                 AutoTunnelDecision.Skip("wifi_ssid_unavailable")
@@ -376,11 +397,24 @@ internal fun evaluateAutoTunnelDecision(
                 } else {
                     AutoTunnelDecision.Skip("trusted_wifi")
                 }
+            } else if (mappedNetworkId != null) {
+                evaluateStartBranch(
+                    config = config,
+                    network = network,
+                    vpnRunning = vpnRunning,
+                    activeTargetNetworkId = activeTargetNetworkId,
+                    targetNetworkId = mappedNetworkId,
+                    isSleeping = isSleeping,
+                    screenSleep = screenSleep,
+                    minuteOfDay = minuteOfDay,
+                )
             } else if (config.connectOnUntrustedWifi) {
                 evaluateStartBranch(
                     config = config,
                     network = network,
                     vpnRunning = vpnRunning,
+                    activeTargetNetworkId = activeTargetNetworkId,
+                    targetNetworkId = config.untrustedWifiNetworkId,
                     isSleeping = isSleeping,
                     screenSleep = screenSleep,
                     minuteOfDay = minuteOfDay,
@@ -396,6 +430,8 @@ internal fun evaluateAutoTunnelDecision(
                     config = config,
                     network = network,
                     vpnRunning = vpnRunning,
+                    activeTargetNetworkId = activeTargetNetworkId,
+                    targetNetworkId = config.mobileDataNetworkId,
                     isSleeping = isSleeping,
                     screenSleep = screenSleep,
                     minuteOfDay = minuteOfDay,
@@ -411,6 +447,8 @@ internal fun evaluateAutoTunnelDecision(
                     config = config,
                     network = network,
                     vpnRunning = vpnRunning,
+                    activeTargetNetworkId = activeTargetNetworkId,
+                    targetNetworkId = config.ethernetNetworkId,
                     isSleeping = isSleeping,
                     screenSleep = screenSleep,
                     minuteOfDay = minuteOfDay,

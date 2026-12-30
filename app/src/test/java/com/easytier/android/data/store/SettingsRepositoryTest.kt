@@ -544,4 +544,73 @@ class SettingsRepositoryTest {
             }
             Unit
         }
+
+    @Test
+    fun `auto tunnel transport targets and ssid mappings persist, normalize, and resolve conflicts atomically`() =
+        runBlocking {
+            try {
+                repo.setAutoTunnelUntrustedWifiNetworkId("net-wifi")
+                repo.setAutoTunnelMobileDataNetworkId("net-mobile")
+                repo.setAutoTunnelEthernetNetworkId("net-eth")
+                repo.addTrustedWifiSsid("Office_5G")
+                withTimeout(15_000) {
+                    repo.settings.first {
+                        it.autoTunnelUntrustedWifiNetworkId == "net-wifi" &&
+                            it.autoTunnelMobileDataNetworkId == "net-mobile" &&
+                            it.autoTunnelEthernetNetworkId == "net-eth" &&
+                            "Office_5G" in it.trustedWifiSsids
+                    }
+                }
+
+                // Mapping an SSID normalizes it and atomically removes it from trustedWifiSsids.
+                repo.setWifiSsidNetworkMapping("  \"Office_5G\"  ", "net-office")
+                repo.setWifiSsidNetworkMapping("<unknown ssid>", "net-ignored")
+                val afterMap =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            it.wifiSsidNetworkMappings == mapOf("Office_5G" to "net-office") &&
+                                "Office_5G" !in it.trustedWifiSsids
+                        }
+                    }
+                assertEquals(mapOf("Office_5G" to "net-office"), afterMap.wifiSsidNetworkMappings)
+                assertFalse("Office_5G" in afterMap.trustedWifiSsids)
+
+                // Trusting a mapped SSID atomically removes it from wifiSsidNetworkMappings.
+                repo.addTrustedWifiSsid("\"Office_5G\"")
+                val afterTrust =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            "Office_5G" in it.trustedWifiSsids &&
+                                "Office_5G" !in it.wifiSsidNetworkMappings
+                        }
+                    }
+                assertTrue("Office_5G" in afterTrust.trustedWifiSsids)
+                assertTrue(afterTrust.wifiSsidNetworkMappings.isEmpty())
+
+                // Re-mapping and removing works cleanly, and clearing transport targets restores null.
+                repo.setWifiSsidNetworkMapping("Lab_WiFi", "net-lab")
+                withTimeout(15_000) { repo.settings.first { it.wifiSsidNetworkMappings["Lab_WiFi"] == "net-lab" } }
+                repo.removeWifiSsidNetworkMapping("Lab_WiFi")
+                val afterRemove =
+                    withTimeout(15_000) { repo.settings.first { it.wifiSsidNetworkMappings.isEmpty() } }
+                assertTrue(afterRemove.wifiSsidNetworkMappings.isEmpty())
+            } finally {
+                repo.setAutoTunnelUntrustedWifiNetworkId(null)
+                repo.setAutoTunnelMobileDataNetworkId(null)
+                repo.setAutoTunnelEthernetNetworkId(null)
+                repo.removeTrustedWifiSsid("Office_5G")
+                repo.removeWifiSsidNetworkMapping("Office_5G")
+                repo.removeWifiSsidNetworkMapping("Lab_WiFi")
+                withTimeout(15_000) {
+                    repo.settings.first {
+                        it.autoTunnelUntrustedWifiNetworkId == null &&
+                            it.autoTunnelMobileDataNetworkId == null &&
+                            it.autoTunnelEthernetNetworkId == null &&
+                            it.trustedWifiSsids.isEmpty() &&
+                            it.wifiSsidNetworkMappings.isEmpty()
+                    }
+                }
+            }
+            Unit
+        }
 }

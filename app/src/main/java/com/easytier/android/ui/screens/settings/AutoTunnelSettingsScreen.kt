@@ -21,14 +21,17 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -42,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
@@ -92,6 +96,7 @@ import com.easytier.android.core.vpn.isTrustedWifiSsid
 import com.easytier.android.core.vpn.matchesTrustedWifiRule
 import com.easytier.android.core.vpn.normalizeWifiSsid
 import com.easytier.android.core.vpn.resolveAutoTunnelReadiness
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
@@ -147,6 +152,7 @@ internal fun AutoTunnelSettingsScreen(
     shouldShowPermissionRationale: (Activity, String) -> Boolean = ActivityCompat::shouldShowRequestPermissionRationale,
 ) {
     val settings by vm.settings.collectAsStateWithLifecycle()
+    val savedNetworks by vm.networks.collectAsStateWithLifecycle()
     val enabledNetworkCount by vm.enabledNetworkCount.collectAsStateWithLifecycle()
     val liveNetworkState by liveNetworkStateFlow.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -160,8 +166,10 @@ internal fun AutoTunnelSettingsScreen(
     var fallbackNetworkState by remember { mutableStateOf<AutoTunnelNetworkState?>(null) }
     var fallbackWifiSsid by remember { mutableStateOf<String?>(null) }
     var hadLiveNetworkState by remember { mutableStateOf(false) }
+    var pendingMapCurrentWifiSsid by remember { mutableStateOf<String?>(null) }
     val refreshJobHolder = remember { AtomicReference<Job?>(null) }
     val addCurrentWifiJobHolder = remember { AtomicReference<Job?>(null) }
+    val mapCurrentWifiJobHolder = remember { AtomicReference<Job?>(null) }
 
     fun refreshWifiAndPermissionState() {
         val latestPermission = readPermissionState(context)
@@ -286,6 +294,7 @@ internal fun AutoTunnelSettingsScreen(
             lifecycleOwner.lifecycle.removeObserver(observer)
             refreshJobHolder.getAndSet(null)?.cancel()
             addCurrentWifiJobHolder.getAndSet(null)?.cancel()
+            mapCurrentWifiJobHolder.getAndSet(null)?.cancel()
         }
     }
 
@@ -372,10 +381,13 @@ internal fun AutoTunnelSettingsScreen(
 
     AutoTunnelSettingsContent(
         settings = settings,
+        savedNetworks = savedNetworks,
         enabledNetworkCount = enabledNetworkCount ?: 1,
         permissionState = permissionState,
         currentWifiSsid = effectiveCurrentWifiSsid,
         networkState = effectiveNetworkState,
+        pendingMapSsid = pendingMapCurrentWifiSsid,
+        onConsumePendingMapSsid = { pendingMapCurrentWifiSsid = null },
         snackbarHostState = snackbar,
         onToggleEnabled = { enabled -> vm.setAutoTunnelEnabled(context, enabled) },
         onRequestLocationPermission = ::requestLocationPermission,
@@ -467,10 +479,82 @@ internal fun AutoTunnelSettingsScreen(
             }
         },
         onRemoveSsid = { ssid -> vm.removeTrustedWifiSsid(ssid) },
+        onMapCurrentWifi = {
+            if (savedNetworks.isEmpty()) {
+                showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_saved_networks))
+            } else {
+                val latestPermission = readPermissionState(context)
+                permissionState = latestPermission
+                when (latestPermission) {
+                    WifiLocationPermissionState.DENIED -> {
+                        refreshJobHolder.getAndSet(null)?.cancel()
+                        mapCurrentWifiJobHolder.getAndSet(null)?.cancel()
+                        fallbackWifiSsid = null
+                        showMessage(resources.getString(R.string.auto_tunnel_snackbar_need_location))
+                        requestLocationPermission()
+                    }
+
+                    WifiLocationPermissionState.LOCATION_SERVICES_OFF -> {
+                        refreshJobHolder.getAndSet(null)?.cancel()
+                        mapCurrentWifiJobHolder.getAndSet(null)?.cancel()
+                        fallbackWifiSsid = null
+                        showActionSnackbar(
+                            message = resources.getString(R.string.auto_tunnel_snackbar_location_off),
+                            actionLabel = resources.getString(R.string.auto_tunnel_perm_action_location_settings),
+                            onAction = { openLocationSettings(context) },
+                        )
+                    }
+
+                    WifiLocationPermissionState.FOREGROUND_ONLY,
+                    WifiLocationPermissionState.GRANTED,
+                    -> {
+                        if (mapCurrentWifiJobHolder.get()?.isActive != true) {
+                            refreshJobHolder.getAndSet(null)?.cancel()
+                            val job =
+                                scope.launch(start = CoroutineStart.LAZY) {
+                                    try {
+                                        val ssid = withContext(ioDispatcher) { readCurrentWifiSsid(context) }
+                                        fallbackWifiSsid = ssid
+                                        if (ssid == null) {
+                                            showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_wifi))
+                                        } else {
+                                            pendingMapCurrentWifiSsid = ssid
+                                        }
+                                    } finally {
+                                        mapCurrentWifiJobHolder.compareAndSet(coroutineContext[Job], null)
+                                    }
+                                }
+                            mapCurrentWifiJobHolder.set(job)
+                            job.start()
+                        }
+                    }
+                }
+            }
+        },
+        onSaveWifiMapping = { rawSsid, networkId ->
+            val normalized = normalizeWifiSsid(rawSsid)
+            if (normalized != null) {
+                val wasTrusted = normalized in settings.trustedWifiSsids
+                val targetName =
+                    savedNetworks.firstOrNull { it.id == networkId }?.config?.networkName ?: networkId
+                vm.setWifiSsidNetworkMapping(normalized, networkId)
+                val msgRes =
+                    if (wasTrusted) {
+                        R.string.auto_tunnel_snackbar_mapping_saved_moved
+                    } else {
+                        R.string.auto_tunnel_snackbar_mapping_saved
+                    }
+                showMessage(resources.getString(msgRes, normalized, targetName))
+            }
+        },
+        onRemoveWifiMapping = { ssid -> vm.removeWifiSsidNetworkMapping(ssid) },
         onToggleUseWildcards = { vm.setAutoTunnelUseWildcards(it) },
         onToggleUntrustedWifi = { vm.setAutoTunnelOnUntrustedWifi(it) },
+        onSelectUntrustedWifiNetwork = { vm.setAutoTunnelUntrustedWifiNetworkId(it) },
         onToggleMobileData = { vm.setAutoTunnelOnMobileData(it) },
+        onSelectMobileDataNetwork = { vm.setAutoTunnelMobileDataNetworkId(it) },
         onToggleEthernet = { vm.setAutoTunnelOnEthernet(it) },
+        onSelectEthernetNetwork = { vm.setAutoTunnelEthernetNetworkId(it) },
         onSelectWifiStopDelay = { seconds -> vm.setAutoTunnelWifiStopDelaySec(seconds) },
         onToggleStopOnNoInternet = { vm.setAutoTunnelStopOnNoInternet(it) },
         onTogglePauseOnCaptivePortal = { vm.setAutoTunnelPauseOnCaptivePortal(it) },
@@ -488,11 +572,24 @@ internal fun AutoTunnelSettingsScreen(
     )
 }
 
+private enum class TransportTargetPickerKind {
+    UNTRUSTED_WIFI,
+    MOBILE_DATA,
+    ETHERNET,
+}
+
+private data class WifiMappingDialogState(
+    val initialSsid: String = "",
+    val initialNetworkId: String? = null,
+    val isEditing: Boolean = false,
+)
+
 @Composable
 internal fun AutoTunnelSettingsContent(
     settings: AppSettings,
     permissionState: WifiLocationPermissionState,
     currentWifiSsid: String?,
+    savedNetworks: List<SavedNetwork> = emptyList(),
     networkState: AutoTunnelNetworkState =
         AutoTunnelNetworkState(
             transport = if (currentWifiSsid != null) NetworkTransport.WIFI else NetworkTransport.NONE,
@@ -502,6 +599,8 @@ internal fun AutoTunnelSettingsContent(
             locationPermissionGranted = permissionState.isReady,
         ),
     enabledNetworkCount: Int = 1,
+    pendingMapSsid: String? = null,
+    onConsumePendingMapSsid: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
     onToggleEnabled: (Boolean) -> Unit,
     onRequestLocationPermission: () -> Unit,
@@ -512,10 +611,16 @@ internal fun AutoTunnelSettingsContent(
     onAddCurrentWifi: () -> Unit,
     onAddManualSsid: (String) -> Unit,
     onRemoveSsid: (String) -> Unit,
+    onMapCurrentWifi: () -> Unit = {},
+    onSaveWifiMapping: (ssid: String, networkId: String) -> Unit = { _, _ -> },
+    onRemoveWifiMapping: (String) -> Unit = {},
     onToggleUseWildcards: (Boolean) -> Unit = {},
     onToggleUntrustedWifi: (Boolean) -> Unit,
+    onSelectUntrustedWifiNetwork: (String?) -> Unit = {},
     onToggleMobileData: (Boolean) -> Unit,
+    onSelectMobileDataNetwork: (String?) -> Unit = {},
     onToggleEthernet: (Boolean) -> Unit,
+    onSelectEthernetNetwork: (String?) -> Unit = {},
     onSelectWifiStopDelay: (Int) -> Unit,
     onToggleStopOnNoInternet: (Boolean) -> Unit,
     onTogglePauseOnCaptivePortal: (Boolean) -> Unit,
@@ -525,6 +630,34 @@ internal fun AutoTunnelSettingsContent(
     val haptics = rememberHaptics()
     var showAddManualDialog by remember { mutableStateOf(false) }
     var showStopDelayDialog by remember { mutableStateOf(false) }
+    var mappingDialogState by remember { mutableStateOf<WifiMappingDialogState?>(null) }
+    var activeTransportPicker by remember { mutableStateOf<TransportTargetPickerKind?>(null) }
+
+    LaunchedEffect(pendingMapSsid) {
+        if (pendingMapSsid != null) {
+            mappingDialogState =
+                WifiMappingDialogState(
+                    initialSsid = pendingMapSsid,
+                    initialNetworkId = settings.wifiSsidNetworkMappings[pendingMapSsid] ?: savedNetworks.firstOrNull()?.id,
+                    isEditing = pendingMapSsid in settings.wifiSsidNetworkMappings,
+                )
+            onConsumePendingMapSsid()
+        }
+    }
+
+    val networksById =
+        remember(savedNetworks) {
+            savedNetworks.associateBy { it.id }
+        }
+
+    val sortedMappings =
+        remember(settings.wifiSsidNetworkMappings, currentWifiSsid) {
+            settings.wifiSsidNetworkMappings.entries.sortedWith(
+                compareByDescending<Map.Entry<String, String>> { entry ->
+                    currentWifiSsid != null && entry.key == currentWifiSsid
+                }.thenBy { it.key.lowercase() },
+            )
+        }
 
     val activeTrustedWifiSsid =
         currentWifiSsid?.takeIf { ssid ->
@@ -801,7 +934,98 @@ internal fun AutoTunnelSettingsContent(
 
             Spacer(Modifier.height(20.dp))
 
-            // 4. Network Triggers
+            // 4. Wi-Fi Network Mappings
+            SettingsSectionLabel(stringResource(R.string.auto_tunnel_section_wifi_mappings))
+            GroupedSection(
+                modifier = Modifier.testTag("auto_tunnel_wifi_mappings_card"),
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
+                contentPadding = PaddingValues(0.dp),
+            ) {
+                if (sortedMappings.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.auto_tunnel_wifi_mappings_empty),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+                    )
+                } else {
+                    sortedMappings.forEachIndexed { index, (ssid, networkId) ->
+                        val targetName = networksById[networkId]?.config?.networkName
+                        val isConnectedNow = currentWifiSsid != null && ssid == currentWifiSsid
+                        WifiMappingRow(
+                            ssid = ssid,
+                            targetNetworkName = targetName,
+                            isConnectedNow = isConnectedNow,
+                            onEdit = {
+                                mappingDialogState =
+                                    WifiMappingDialogState(
+                                        initialSsid = ssid,
+                                        initialNetworkId = networkId,
+                                        isEditing = true,
+                                    )
+                            },
+                            onRemove = { onRemoveWifiMapping(ssid) },
+                        )
+                        if (index < sortedMappings.lastIndex) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(start = 70.dp, end = 16.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 16.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                )
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(
+                        onClick = onMapCurrentWifi,
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        colors =
+                            ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                            ),
+                        modifier = Modifier.testTag("auto_tunnel_map_current_wifi_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_action_map_current_wifi),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            mappingDialogState =
+                                WifiMappingDialogState(
+                                    initialSsid = "",
+                                    initialNetworkId = savedNetworks.firstOrNull()?.id,
+                                    isEditing = false,
+                                )
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.testTag("auto_tunnel_add_mapping_button"),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_action_add_mapping),
+                            style = MaterialTheme.typography.labelLarge,
+                        )
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(20.dp))
+
+            // 5. Network Triggers
             SettingsSectionLabel(stringResource(R.string.auto_tunnel_section_triggers))
             GroupedSection(
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
@@ -813,6 +1037,13 @@ internal fun AutoTunnelSettingsContent(
                     checked = settings.autoTunnelOnUntrustedWifi,
                     onCheckedChange = onToggleUntrustedWifi,
                 )
+                if (settings.autoTunnelOnUntrustedWifi) {
+                    TransportTargetRow(
+                        targetLabel = resolveTargetDisplayLabel(settings.autoTunnelUntrustedWifiNetworkId, networksById),
+                        testTag = "auto_tunnel_target_untrusted_wifi",
+                        onClick = { activeTransportPicker = TransportTargetPickerKind.UNTRUSTED_WIFI },
+                    )
+                }
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -823,6 +1054,13 @@ internal fun AutoTunnelSettingsContent(
                     checked = settings.autoTunnelOnMobileData,
                     onCheckedChange = onToggleMobileData,
                 )
+                if (settings.autoTunnelOnMobileData) {
+                    TransportTargetRow(
+                        targetLabel = resolveTargetDisplayLabel(settings.autoTunnelMobileDataNetworkId, networksById),
+                        testTag = "auto_tunnel_target_mobile_data",
+                        onClick = { activeTransportPicker = TransportTargetPickerKind.MOBILE_DATA },
+                    )
+                }
                 HorizontalDivider(
                     modifier = Modifier.padding(horizontal = 16.dp),
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -833,6 +1071,13 @@ internal fun AutoTunnelSettingsContent(
                     checked = settings.autoTunnelOnEthernet,
                     onCheckedChange = onToggleEthernet,
                 )
+                if (settings.autoTunnelOnEthernet) {
+                    TransportTargetRow(
+                        targetLabel = resolveTargetDisplayLabel(settings.autoTunnelEthernetNetworkId, networksById),
+                        testTag = "auto_tunnel_target_ethernet",
+                        onClick = { activeTransportPicker = TransportTargetPickerKind.ETHERNET },
+                    )
+                }
             }
 
             Spacer(Modifier.height(20.dp))
@@ -968,6 +1213,449 @@ internal fun AutoTunnelSettingsContent(
             onDismiss = { showStopDelayDialog = false },
             showCancelButton = true,
         )
+    }
+
+    mappingDialogState?.let { dialogState ->
+        WifiMappingDialog(
+            initialSsid = dialogState.initialSsid,
+            initialNetworkId = dialogState.initialNetworkId,
+            isEditing = dialogState.isEditing,
+            savedNetworks = savedNetworks,
+            trustedWifiSsids = settings.trustedWifiSsids,
+            onConfirm = { ssid, networkId ->
+                onSaveWifiMapping(ssid, networkId)
+                mappingDialogState = null
+            },
+            onDismiss = { mappingDialogState = null },
+        )
+    }
+
+    activeTransportPicker?.let { kind ->
+        val (transportLabelRes, currentSelectedId, onSelectId) =
+            when (kind) {
+                TransportTargetPickerKind.UNTRUSTED_WIFI -> {
+                    Triple(
+                        R.string.auto_tunnel_trigger_untrusted_wifi_title,
+                        settings.autoTunnelUntrustedWifiNetworkId,
+                        onSelectUntrustedWifiNetwork,
+                    )
+                }
+
+                TransportTargetPickerKind.MOBILE_DATA -> {
+                    Triple(
+                        R.string.auto_tunnel_trigger_mobile_data_title,
+                        settings.autoTunnelMobileDataNetworkId,
+                        onSelectMobileDataNetwork,
+                    )
+                }
+
+                TransportTargetPickerKind.ETHERNET -> {
+                    Triple(
+                        R.string.auto_tunnel_trigger_ethernet_title,
+                        settings.autoTunnelEthernetNetworkId,
+                        onSelectEthernetNetwork,
+                    )
+                }
+            }
+        TransportTargetPickerDialog(
+            title = stringResource(R.string.auto_tunnel_target_picker_title, stringResource(transportLabelRes)),
+            savedNetworks = savedNetworks,
+            selectedNetworkId = currentSelectedId,
+            onSelect = { networkId ->
+                onSelectId(networkId)
+                activeTransportPicker = null
+            },
+            onDismiss = { activeTransportPicker = null },
+        )
+    }
+}
+
+@Composable
+private fun resolveTargetDisplayLabel(
+    targetNetworkId: String?,
+    networksById: Map<String, SavedNetwork>,
+): String {
+    if (targetNetworkId.isNullOrBlank()) {
+        return stringResource(R.string.auto_tunnel_target_all_enabled)
+    }
+    return networksById[targetNetworkId]?.config?.networkName
+        ?: stringResource(R.string.auto_tunnel_target_missing_fallback)
+}
+
+@Composable
+private fun WifiMappingRow(
+    ssid: String,
+    targetNetworkName: String?,
+    isConnectedNow: Boolean,
+    onEdit: () -> Unit,
+    onRemove: () -> Unit,
+) {
+    val subtitleText =
+        when {
+            targetNetworkName == null -> {
+                stringResource(R.string.auto_tunnel_wifi_mapping_network_missing)
+            }
+
+            isConnectedNow -> {
+                stringResource(R.string.auto_tunnel_wifi_mapping_connected_routes_to, targetNetworkName)
+            }
+
+            else -> {
+                stringResource(R.string.auto_tunnel_wifi_mapping_routes_to, targetNetworkName)
+            }
+        }
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onEdit)
+                .padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Box(
+            modifier =
+                Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = AppIcons.Wifi,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = ssid,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = subtitleText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = stringResource(R.string.auto_tunnel_wifi_mapping_edit_cd, ssid),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+        IconButton(onClick = onRemove) {
+            Icon(
+                imageVector = AppIcons.DeleteOutline,
+                contentDescription = stringResource(R.string.auto_tunnel_wifi_mapping_remove_cd, ssid),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun TransportTargetRow(
+    targetLabel: String,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier =
+            Modifier
+                .fillMaxWidth()
+                .testTag(testTag)
+                .clickable(onClick = onClick)
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(
+            text = stringResource(R.string.auto_tunnel_trigger_default_target_label, targetLabel),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+    }
+}
+
+@Composable
+private fun WifiMappingDialog(
+    initialSsid: String,
+    initialNetworkId: String?,
+    isEditing: Boolean,
+    savedNetworks: List<SavedNetwork>,
+    trustedWifiSsids: Set<String>,
+    onConfirm: (ssid: String, networkId: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var ssidInput by remember(initialSsid) { mutableStateOf(initialSsid) }
+    var selectedNetworkId by remember(initialNetworkId, savedNetworks) {
+        mutableStateOf(
+            initialNetworkId?.takeIf { id -> savedNetworks.any { it.id == id } }
+                ?: savedNetworks.firstOrNull()?.id,
+        )
+    }
+    var ssidError by remember { mutableStateOf<String?>(null) }
+    val invalidError = stringResource(R.string.auto_tunnel_add_manual_invalid)
+    val normalizedSsid = normalizeWifiSsid(ssidInput)
+    val hasTrustedConflict = normalizedSsid != null && normalizedSsid in trustedWifiSsids
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier =
+                Modifier
+                    .padding(horizontal = 24.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    text =
+                        stringResource(
+                            if (isEditing) {
+                                R.string.auto_tunnel_mapping_dialog_edit_title
+                            } else {
+                                R.string.auto_tunnel_mapping_dialog_add_title
+                            },
+                        ),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                OutlinedTextField(
+                    value = ssidInput,
+                    onValueChange = { next ->
+                        ssidInput = next
+                        if (ssidError != null) {
+                            ssidError = if (normalizeWifiSsid(next) == null) invalidError else null
+                        }
+                    },
+                    enabled = !isEditing,
+                    label = { Text(stringResource(R.string.auto_tunnel_add_manual_label)) },
+                    placeholder = { Text(stringResource(R.string.auto_tunnel_add_manual_placeholder)) },
+                    singleLine = true,
+                    isError = ssidError != null,
+                    supportingText =
+                        when {
+                            ssidError != null -> {
+                                { Text(ssidError.orEmpty()) }
+                            }
+
+                            hasTrustedConflict -> {
+                                {
+                                    Text(
+                                        text = stringResource(R.string.auto_tunnel_mapping_dialog_trusted_conflict),
+                                        color = LocalStatusColors.current.warning,
+                                    )
+                                }
+                            }
+
+                            else -> {
+                                null
+                            }
+                        },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    text = stringResource(R.string.auto_tunnel_mapping_dialog_target_label),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (savedNetworks.isEmpty()) {
+                    Text(
+                        text = stringResource(R.string.auto_tunnel_mapping_dialog_no_networks),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .heightIn(max = 240.dp)
+                                .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        savedNetworks.forEach { network ->
+                            val selected = network.id == selectedNetworkId
+                            Row(
+                                modifier =
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                        .selectable(
+                                            selected = selected,
+                                            onClick = { selectedNetworkId = network.id },
+                                            role = Role.RadioButton,
+                                        ).padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                RadioButton(selected = selected, onClick = null)
+                                Text(
+                                    text = network.config.networkName,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                    TextButton(
+                        enabled = savedNetworks.isNotEmpty() && selectedNetworkId != null,
+                        onClick = {
+                            val validSsid = normalizeWifiSsid(ssidInput)
+                            val targetId = selectedNetworkId
+                            if (validSsid == null) {
+                                ssidError = invalidError
+                            } else if (targetId != null) {
+                                onConfirm(validSsid, targetId)
+                            }
+                        },
+                    ) {
+                        Text(stringResource(R.string.common_ok))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransportTargetPickerDialog(
+    title: String,
+    savedNetworks: List<SavedNetwork>,
+    selectedNetworkId: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier =
+                Modifier
+                    .padding(horizontal = 24.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Column(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 320.dp)
+                            .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val allSelected = selectedNetworkId.isNullOrBlank()
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .selectable(
+                                    selected = allSelected,
+                                    onClick = { onSelect(null) },
+                                    role = Role.RadioButton,
+                                ).padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(selected = allSelected, onClick = null)
+                        Text(
+                            text = stringResource(R.string.auto_tunnel_target_all_enabled),
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    savedNetworks.forEach { network ->
+                        val selected = network.id == selectedNetworkId
+                        Row(
+                            modifier =
+                                Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .selectable(
+                                        selected = selected,
+                                        onClick = { onSelect(network.id) },
+                                        role = Role.RadioButton,
+                                    ).padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Text(
+                                text = network.config.networkName,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                }
+            }
+        }
     }
 }
 

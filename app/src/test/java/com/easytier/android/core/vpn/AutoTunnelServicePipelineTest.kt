@@ -1,5 +1,7 @@
 package com.easytier.android.core.vpn
 
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,7 +28,7 @@ class AutoTunnelServicePipelineTest {
             return false
         }
 
-        override suspend fun startVpn(): Boolean {
+        override suspend fun startVpn(targetNetworkId: String?): Boolean {
             startCalls++
             return true
         }
@@ -355,4 +357,22 @@ class AutoTunnelServicePipelineTest {
                 AutoTunnelService.publishLiveNetworkState(null)
             }
         }
+
+    @Test
+    fun `resolveAutoTunnelTargetNetworks selects exact target, handles disabled target, and falls back when deleted`() {
+        val office = SavedNetwork(id = "net-office", config = NetworkConfig(networkName = "Office"), enabled = true)
+        val home = SavedNetwork(id = "net-home", config = NetworkConfig(networkName = "Home"), enabled = true)
+        val labDisabled = SavedNetwork(id = "net-lab", config = NetworkConfig(networkName = "Lab"), enabled = false)
+        val all = listOf(office, home, labDisabled)
+
+        // Null target -> all enabled networks.
+        assertEquals(listOf(office, home), resolveAutoTunnelTargetNetworks(all, targetNetworkId = null))
+
+        // Exact target match -> only that network (even if globally disabled).
+        assertEquals(listOf(office), resolveAutoTunnelTargetNetworks(all, targetNetworkId = "net-office"))
+        assertEquals(listOf(labDisabled), resolveAutoTunnelTargetNetworks(all, targetNetworkId = "net-lab"))
+
+        // Missing/deleted target ID -> safe fallback to all enabled networks.
+        assertEquals(listOf(office, home), resolveAutoTunnelTargetNetworks(all, targetNetworkId = "net-deleted"))
+    }
 }

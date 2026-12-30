@@ -71,7 +71,7 @@ class AutoTunnelPolicyTest {
                 isSleeping = false,
                 manualOverrideActive = false,
             )
-        assertEquals(AutoTunnelDecision.StartVpn, decision)
+        assertEquals(AutoTunnelDecision.StartVpn(), decision)
     }
 
     @Test
@@ -110,7 +110,7 @@ class AutoTunnelPolicyTest {
                 isSleeping = false,
                 manualOverrideActive = false,
             )
-        assertEquals(AutoTunnelDecision.StartVpn, decision)
+        assertEquals(AutoTunnelDecision.StartVpn(), decision)
     }
 
     @Test
@@ -143,7 +143,7 @@ class AutoTunnelPolicyTest {
                 isSleeping = false,
                 manualOverrideActive = false,
             )
-        assertEquals(AutoTunnelDecision.StartVpn, enabledDecision)
+        assertEquals(AutoTunnelDecision.StartVpn(), enabledDecision)
     }
 
     @Test
@@ -391,7 +391,7 @@ class AutoTunnelPolicyTest {
 
         // idleSleepMinutes == 0 -> starts normally even when screen off
         assertEquals(
-            AutoTunnelDecision.StartVpn,
+            AutoTunnelDecision.StartVpn(),
             evaluateAutoTunnelDecision(
                 config = enabledConfig.copy(idleSleepMinutes = 0),
                 network = cellular,
@@ -404,7 +404,7 @@ class AutoTunnelPolicyTest {
 
         // isUserEngaged == true -> starts normally
         assertEquals(
-            AutoTunnelDecision.StartVpn,
+            AutoTunnelDecision.StartVpn(),
             evaluateAutoTunnelDecision(
                 config = enabledConfig.copy(idleSleepMinutes = 10),
                 network = cellular,
@@ -423,7 +423,7 @@ class AutoTunnelPolicyTest {
 
         // keepAwakeWhileCharging && isCharging -> starts normally
         assertEquals(
-            AutoTunnelDecision.StartVpn,
+            AutoTunnelDecision.StartVpn(),
             evaluateAutoTunnelDecision(
                 config = enabledConfig.copy(idleSleepMinutes = 10, keepAwakeWhileCharging = true),
                 network = cellular,
@@ -436,7 +436,7 @@ class AutoTunnelPolicyTest {
 
         // keepAwakeOnWirelessDebugging && isWirelessDebugging -> starts normally
         assertEquals(
-            AutoTunnelDecision.StartVpn,
+            AutoTunnelDecision.StartVpn(),
             evaluateAutoTunnelDecision(
                 config =
                     enabledConfig.copy(
@@ -475,7 +475,7 @@ class AutoTunnelPolicyTest {
         )
         // Outside schedule (12:00) -> starts normally
         assertEquals(
-            AutoTunnelDecision.StartVpn,
+            AutoTunnelDecision.StartVpn(),
             evaluateAutoTunnelDecision(
                 config = scheduledConfig,
                 network = cellular,
@@ -595,7 +595,7 @@ class AutoTunnelPolicyTest {
                 isSleeping = false,
                 manualOverrideActive = false,
             )
-        assertEquals(AutoTunnelDecision.StartVpn, excludedMatch)
+        assertEquals(AutoTunnelDecision.StartVpn(), excludedMatch)
 
         // When useWildcards is false, "Home-5G" does not match "Home-*" and starts VPN.
         val exactDefault =
@@ -613,6 +613,241 @@ class AutoTunnelPolicyTest {
                 isSleeping = false,
                 manualOverrideActive = false,
             )
-        assertEquals(AutoTunnelDecision.StartVpn, exactDefault)
+        assertEquals(AutoTunnelDecision.StartVpn(), exactDefault)
+    }
+
+    @Test
+    fun `fromAppSettings projects per-transport targets and normalized ssid mappings`() {
+        val settings =
+            AppSettings(
+                autoTunnelEnabled = true,
+                autoTunnelUntrustedWifiNetworkId = "net-untrusted",
+                autoTunnelMobileDataNetworkId = "net-mobile",
+                autoTunnelEthernetNetworkId = "net-eth",
+                wifiSsidNetworkMappings = mapOf("Office_5G" to "net-office"),
+            )
+
+        val config = AutoTunnelConfig.fromAppSettings(settings)
+
+        assertEquals("net-untrusted", config.untrustedWifiNetworkId)
+        assertEquals("net-mobile", config.mobileDataNetworkId)
+        assertEquals("net-eth", config.ethernetNetworkId)
+        assertEquals(mapOf("Office_5G" to "net-office"), config.wifiSsidNetworkMappings)
+    }
+
+    @Test
+    fun `wifi precedence follows captive portal, no internet, location, trusted, mapped ssid, then untrusted default`() {
+        val config =
+            enabledConfig.copy(
+                trustedWifiSsids = setOf("Home_Fiber_5G"),
+                untrustedWifiNetworkId = "net-default-wifi",
+                wifiSsidNetworkMappings =
+                    mapOf(
+                        "Home_Fiber_5G" to "net-should-not-win",
+                        "Office_5G" to "net-office",
+                    ),
+            )
+
+        // 1. Captive portal wins over mapped SSID.
+        assertEquals(
+            AutoTunnelDecision.StopVpn(delaySeconds = 0),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Office_5G\"",
+                        hasInternet = true,
+                        hasValidatedInternet = false,
+                        isCaptivePortal = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = true,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+
+        // 2. No internet wins over mapped SSID.
+        assertEquals(
+            AutoTunnelDecision.StopVpn(delaySeconds = 5),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Office_5G\"",
+                        hasInternet = false,
+                        hasValidatedInternet = false,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = true,
+                isSleeping = false,
+                manualOverrideActive = false,
+                wasOnWifi = true,
+            ),
+        )
+
+        // 3. Denied location permission skips Wi-Fi even if SSID is mapped.
+        assertEquals(
+            AutoTunnelDecision.Skip("wifi_ssid_unavailable"),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Office_5G\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = false,
+                    ),
+                vpnRunning = false,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+
+        // 4. Trusted Wi-Fi wins over mapped SSID if both ever exist defensively.
+        assertEquals(
+            AutoTunnelDecision.StopVpn(delaySeconds = 5),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Home_Fiber_5G\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = true,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+
+        // 5. Mapped SSID wins over untrusted Wi-Fi default, even when connectOnUntrustedWifi is false.
+        assertEquals(
+            AutoTunnelDecision.StartVpn(targetNetworkId = "net-office"),
+            evaluateAutoTunnelDecision(
+                config = config.copy(connectOnUntrustedWifi = false),
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Office_5G\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = false,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+
+        // 6. Unmapped untrusted Wi-Fi uses untrustedWifiNetworkId default.
+        assertEquals(
+            AutoTunnelDecision.StartVpn(targetNetworkId = "net-default-wifi"),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Cafe_Free\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = false,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `mobile data and ethernet return configured transport target network ids`() {
+        val config =
+            enabledConfig.copy(
+                connectOnMobileData = true,
+                mobileDataNetworkId = "net-mobile",
+                connectOnEthernet = true,
+                ethernetNetworkId = "net-eth",
+            )
+
+        assertEquals(
+            AutoTunnelDecision.StartVpn(targetNetworkId = "net-mobile"),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.CELLULAR,
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                    ),
+                vpnRunning = false,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+
+        assertEquals(
+            AutoTunnelDecision.StartVpn(targetNetworkId = "net-eth"),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.ETHERNET,
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                    ),
+                vpnRunning = false,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `running vpn switches target when resolved target differs and skips when unchanged`() {
+        val config =
+            enabledConfig.copy(
+                wifiSsidNetworkMappings = mapOf("Office_5G" to "net-office"),
+                mobileDataNetworkId = "net-mobile",
+            )
+        val officeWifi =
+            AutoTunnelNetworkState(
+                transport = NetworkTransport.WIFI,
+                wifiSsid = "\"Office_5G\"",
+                hasInternet = true,
+                hasValidatedInternet = true,
+                locationPermissionGranted = true,
+            )
+
+        // Same active target -> already_running.
+        assertEquals(
+            AutoTunnelDecision.Skip("already_running"),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network = officeWifi,
+                vpnRunning = true,
+                isSleeping = false,
+                manualOverrideActive = false,
+                activeTargetNetworkId = "net-office",
+            ),
+        )
+
+        // Different active target -> StartVpn with new target.
+        assertEquals(
+            AutoTunnelDecision.StartVpn(targetNetworkId = "net-office"),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network = officeWifi,
+                vpnRunning = true,
+                isSleeping = false,
+                manualOverrideActive = false,
+                activeTargetNetworkId = "net-mobile",
+            ),
+        )
     }
 }

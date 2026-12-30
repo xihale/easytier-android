@@ -31,6 +31,8 @@ import kotlinx.coroutines.flow.shareIn
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.IOException
 
 private val Context.settingsDataStore by preferencesDataStore(name = "settings")
@@ -105,10 +107,14 @@ data class AppSettings(
     // 自动隧道（按受信任 Wi-Fi SSID / 蜂窝 / 以太网自动启停）
     val autoTunnelEnabled: Boolean = false,
     val trustedWifiSsids: Set<String> = emptySet(),
+    val wifiSsidNetworkMappings: Map<String, String> = emptyMap(),
     val autoTunnelUseWildcards: Boolean = false,
     val autoTunnelOnUntrustedWifi: Boolean = true,
+    val autoTunnelUntrustedWifiNetworkId: String? = null,
     val autoTunnelOnMobileData: Boolean = true,
+    val autoTunnelMobileDataNetworkId: String? = null,
     val autoTunnelOnEthernet: Boolean = false,
+    val autoTunnelEthernetNetworkId: String? = null,
     val autoTunnelStopOnNoInternet: Boolean = true,
     val autoTunnelPauseOnCaptivePortal: Boolean = true,
     val autoTunnelWifiStopDelaySec: Int = AutoTunnelConfig.DEFAULT_WIFI_STOP_DELAY_SEC,
@@ -203,10 +209,14 @@ class SettingsRepository(
         val QUICK_TILE_ADDED = booleanPreferencesKey("quick_tile_added")
         val AUTO_TUNNEL_ENABLED = booleanPreferencesKey("auto_tunnel_enabled")
         val TRUSTED_WIFI_SSIDS = stringSetPreferencesKey("trusted_wifi_ssids")
+        val AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS = stringPreferencesKey("auto_tunnel_wifi_ssid_network_mappings")
         val AUTO_TUNNEL_USE_WILDCARDS = booleanPreferencesKey("auto_tunnel_use_wildcards")
         val AUTO_TUNNEL_UNTRUSTED_WIFI = booleanPreferencesKey("auto_tunnel_untrusted_wifi")
+        val AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID = stringPreferencesKey("auto_tunnel_untrusted_wifi_network_id")
         val AUTO_TUNNEL_MOBILE_DATA = booleanPreferencesKey("auto_tunnel_mobile_data")
+        val AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID = stringPreferencesKey("auto_tunnel_mobile_data_network_id")
         val AUTO_TUNNEL_ETHERNET = booleanPreferencesKey("auto_tunnel_ethernet")
+        val AUTO_TUNNEL_ETHERNET_NETWORK_ID = stringPreferencesKey("auto_tunnel_ethernet_network_id")
         val AUTO_TUNNEL_STOP_NO_INTERNET = booleanPreferencesKey("auto_tunnel_stop_no_internet")
         val AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL = booleanPreferencesKey("auto_tunnel_pause_captive_portal")
         val AUTO_TUNNEL_WIFI_STOP_DELAY_SEC = intPreferencesKey("auto_tunnel_wifi_stop_delay_sec")
@@ -260,6 +270,14 @@ class SettingsRepository(
                             cachedCustomHosts = parsed
                             parsed
                         }
+                    val trustedSsids =
+                        p[Keys.TRUSTED_WIFI_SSIDS]
+                            .orEmpty()
+                            .mapNotNull(::normalizeWifiSsid)
+                            .toSet()
+                    val ssidMappings =
+                        decodeWifiSsidNetworkMappings(p[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
+                            .filterKeys { it !in trustedSsids }
                     AppSettings(
                         themeMode = p[Keys.THEME] ?: "system",
                         networksSortMode = NetworkSortMode.fromWireValue(p[Keys.NETWORKS_SORT_MODE]),
@@ -287,15 +305,15 @@ class SettingsRepository(
                         batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
                         quickTileAdded = p[Keys.QUICK_TILE_ADDED] ?: false,
                         autoTunnelEnabled = p[Keys.AUTO_TUNNEL_ENABLED] ?: false,
-                        trustedWifiSsids =
-                            p[Keys.TRUSTED_WIFI_SSIDS]
-                                .orEmpty()
-                                .mapNotNull(::normalizeWifiSsid)
-                                .toSet(),
+                        trustedWifiSsids = trustedSsids,
+                        wifiSsidNetworkMappings = ssidMappings,
                         autoTunnelUseWildcards = p[Keys.AUTO_TUNNEL_USE_WILDCARDS] ?: false,
                         autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
+                        autoTunnelUntrustedWifiNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID]),
                         autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
+                        autoTunnelMobileDataNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID]),
                         autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
+                        autoTunnelEthernetNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID]),
                         autoTunnelStopOnNoInternet = p[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] ?: true,
                         autoTunnelPauseOnCaptivePortal = p[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] ?: true,
                         autoTunnelWifiStopDelaySec =
@@ -404,10 +422,21 @@ class SettingsRepository(
             prefs[Keys.ALLOW_AUTOMATION_INTENTS] = normalized.allowAutomationIntents
             prefs[Keys.AUTO_TUNNEL_ENABLED] = normalized.autoTunnelEnabled
             prefs[Keys.TRUSTED_WIFI_SSIDS] = normalized.trustedWifiSsids
+            if (normalized.wifiSsidNetworkMappings.isEmpty()) {
+                prefs.remove(Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS)
+            } else {
+                prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS] = encodeWifiSsidNetworkMappings(normalized.wifiSsidNetworkMappings)
+            }
             prefs[Keys.AUTO_TUNNEL_USE_WILDCARDS] = normalized.autoTunnelUseWildcards
             prefs[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] = normalized.autoTunnelOnUntrustedWifi
+            normalized.autoTunnelUntrustedWifiNetworkId?.let { prefs[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID] = it }
+                ?: prefs.remove(Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID)
             prefs[Keys.AUTO_TUNNEL_MOBILE_DATA] = normalized.autoTunnelOnMobileData
+            normalized.autoTunnelMobileDataNetworkId?.let { prefs[Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID] = it }
+                ?: prefs.remove(Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID)
             prefs[Keys.AUTO_TUNNEL_ETHERNET] = normalized.autoTunnelOnEthernet
+            normalized.autoTunnelEthernetNetworkId?.let { prefs[Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID] = it }
+                ?: prefs.remove(Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID)
             prefs[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] = normalized.autoTunnelStopOnNoInternet
             prefs[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] = normalized.autoTunnelPauseOnCaptivePortal
             prefs[Keys.AUTO_TUNNEL_WIFI_STOP_DELAY_SEC] = normalized.autoTunnelWifiStopDelaySec
@@ -457,9 +486,23 @@ class SettingsRepository(
                     .orEmpty()
                     .mapNotNull(::normalizeWifiSsid)
                     .toSet(),
+            wifiSsidNetworkMappings =
+                run {
+                    val trusted =
+                        p[Keys.TRUSTED_WIFI_SSIDS]
+                            .orEmpty()
+                            .mapNotNull(::normalizeWifiSsid)
+                            .toSet()
+                    decodeWifiSsidNetworkMappings(p[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
+                        .filterKeys { it !in trusted }
+                },
+            autoTunnelUseWildcards = p[Keys.AUTO_TUNNEL_USE_WILDCARDS] ?: false,
             autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
+            autoTunnelUntrustedWifiNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID]),
             autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
+            autoTunnelMobileDataNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID]),
             autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
+            autoTunnelEthernetNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID]),
             autoTunnelStopOnNoInternet = p[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] ?: true,
             autoTunnelPauseOnCaptivePortal = p[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] ?: true,
             autoTunnelWifiStopDelaySec =
@@ -650,6 +693,17 @@ class SettingsRepository(
                     .toMutableSet()
             current.add(normalized)
             prefs[Keys.TRUSTED_WIFI_SSIDS] = current
+
+            val mappings =
+                decodeWifiSsidNetworkMappings(prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
+                    .toMutableMap()
+            if (mappings.remove(normalized) != null) {
+                if (mappings.isEmpty()) {
+                    prefs.remove(Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS)
+                } else {
+                    prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS] = encodeWifiSsidNetworkMappings(mappings)
+                }
+            }
         }
     }
 
@@ -666,6 +720,46 @@ class SettingsRepository(
         }
     }
 
+    suspend fun setWifiSsidNetworkMapping(
+        ssid: String,
+        networkId: String,
+    ) {
+        val normalizedSsid = normalizeWifiSsid(ssid) ?: return
+        val normalizedNetworkId = normalizeTargetNetworkId(networkId) ?: return
+        context.settingsDataStore.edit { prefs ->
+            val mappings =
+                decodeWifiSsidNetworkMappings(prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
+                    .toMutableMap()
+            mappings[normalizedSsid] = normalizedNetworkId
+            prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS] = encodeWifiSsidNetworkMappings(mappings)
+
+            val trusted =
+                prefs[Keys.TRUSTED_WIFI_SSIDS]
+                    .orEmpty()
+                    .mapNotNull(::normalizeWifiSsid)
+                    .toMutableSet()
+            if (trusted.remove(normalizedSsid)) {
+                prefs[Keys.TRUSTED_WIFI_SSIDS] = trusted
+            }
+        }
+    }
+
+    suspend fun removeWifiSsidNetworkMapping(ssid: String) {
+        val normalizedSsid = normalizeWifiSsid(ssid) ?: return
+        context.settingsDataStore.edit { prefs ->
+            val mappings =
+                decodeWifiSsidNetworkMappings(prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
+                    .toMutableMap()
+            if (mappings.remove(normalizedSsid) != null) {
+                if (mappings.isEmpty()) {
+                    prefs.remove(Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS)
+                } else {
+                    prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS] = encodeWifiSsidNetworkMappings(mappings)
+                }
+            }
+        }
+    }
+
     suspend fun setAutoTunnelUseWildcards(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_USE_WILDCARDS] = enabled }
     }
@@ -674,12 +768,45 @@ class SettingsRepository(
         context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] = enabled }
     }
 
+    suspend fun setAutoTunnelUntrustedWifiNetworkId(networkId: String?) {
+        val normalized = normalizeTargetNetworkId(networkId)
+        context.settingsDataStore.edit { prefs ->
+            if (normalized == null) {
+                prefs.remove(Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID)
+            } else {
+                prefs[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID] = normalized
+            }
+        }
+    }
+
     suspend fun setAutoTunnelOnMobileData(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_MOBILE_DATA] = enabled }
     }
 
+    suspend fun setAutoTunnelMobileDataNetworkId(networkId: String?) {
+        val normalized = normalizeTargetNetworkId(networkId)
+        context.settingsDataStore.edit { prefs ->
+            if (normalized == null) {
+                prefs.remove(Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID)
+            } else {
+                prefs[Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID] = normalized
+            }
+        }
+    }
+
     suspend fun setAutoTunnelOnEthernet(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.AUTO_TUNNEL_ETHERNET] = enabled }
+    }
+
+    suspend fun setAutoTunnelEthernetNetworkId(networkId: String?) {
+        val normalized = normalizeTargetNetworkId(networkId)
+        context.settingsDataStore.edit { prefs ->
+            if (normalized == null) {
+                prefs.remove(Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID)
+            } else {
+                prefs[Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID] = normalized
+            }
+        }
     }
 
     suspend fun setAutoTunnelStopOnNoInternet(enabled: Boolean) {
@@ -809,6 +936,25 @@ class SettingsRepository(
             it.remove(Keys.UPDATE_CHECK_CACHED_VERSION)
         }
     }
+
+    private fun normalizeTargetNetworkId(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() }
+
+    private fun decodeWifiSsidNetworkMappings(raw: String?): Map<String, String> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        val decoded =
+            runCatching { Json.decodeFromString<Map<String, String>>(raw) }
+                .getOrNull()
+                ?: return emptyMap()
+        val sanitized = LinkedHashMap<String, String>(decoded.size)
+        for ((rawSsid, rawNetworkId) in decoded) {
+            val ssid = normalizeWifiSsid(rawSsid) ?: continue
+            val networkId = normalizeTargetNetworkId(rawNetworkId) ?: continue
+            sanitized[ssid] = networkId
+        }
+        return sanitized
+    }
+
+    private fun encodeWifiSsidNetworkMappings(mappings: Map<String, String>): String = Json.encodeToString(mappings)
 
     companion object {
         internal const val BOOT_PREFS_NAME = "settings_boot_cache"

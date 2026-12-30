@@ -289,13 +289,26 @@ class SettingsViewModel internal constructor(
 
     fun removeTrustedWifiSsid(ssid: String) = launchIO { repo.removeTrustedWifiSsid(ssid) }
 
+    fun setWifiSsidNetworkMapping(
+        ssid: String,
+        networkId: String,
+    ) = launchIO { repo.setWifiSsidNetworkMapping(ssid, networkId) }
+
+    fun removeWifiSsidNetworkMapping(ssid: String) = launchIO { repo.removeWifiSsidNetworkMapping(ssid) }
+
     fun setAutoTunnelUseWildcards(enabled: Boolean) = launchIO { repo.setAutoTunnelUseWildcards(enabled) }
 
     fun setAutoTunnelOnUntrustedWifi(enabled: Boolean) = launchIO { repo.setAutoTunnelOnUntrustedWifi(enabled) }
 
+    fun setAutoTunnelUntrustedWifiNetworkId(networkId: String?) = launchIO { repo.setAutoTunnelUntrustedWifiNetworkId(networkId) }
+
     fun setAutoTunnelOnMobileData(enabled: Boolean) = launchIO { repo.setAutoTunnelOnMobileData(enabled) }
 
+    fun setAutoTunnelMobileDataNetworkId(networkId: String?) = launchIO { repo.setAutoTunnelMobileDataNetworkId(networkId) }
+
     fun setAutoTunnelOnEthernet(enabled: Boolean) = launchIO { repo.setAutoTunnelOnEthernet(enabled) }
+
+    fun setAutoTunnelEthernetNetworkId(networkId: String?) = launchIO { repo.setAutoTunnelEthernetNetworkId(networkId) }
 
     fun setAutoTunnelStopOnNoInternet(enabled: Boolean) = launchIO { repo.setAutoTunnelStopOnNoInternet(enabled) }
 

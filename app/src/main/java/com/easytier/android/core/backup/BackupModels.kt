@@ -117,10 +117,14 @@ data class PortableAppSettings(
     @SerialName("allow_automation_intents") val allowAutomationIntents: Boolean = false,
     @SerialName("auto_tunnel_enabled") val autoTunnelEnabled: Boolean = false,
     @SerialName("trusted_wifi_ssids") val trustedWifiSsids: Set<String> = emptySet(),
+    @SerialName("wifi_ssid_network_mappings") val wifiSsidNetworkMappings: Map<String, String> = emptyMap(),
     @SerialName("auto_tunnel_use_wildcards") val autoTunnelUseWildcards: Boolean = false,
     @SerialName("auto_tunnel_on_untrusted_wifi") val autoTunnelOnUntrustedWifi: Boolean = true,
+    @SerialName("auto_tunnel_untrusted_wifi_network_id") val autoTunnelUntrustedWifiNetworkId: String? = null,
     @SerialName("auto_tunnel_on_mobile_data") val autoTunnelOnMobileData: Boolean = true,
+    @SerialName("auto_tunnel_mobile_data_network_id") val autoTunnelMobileDataNetworkId: String? = null,
     @SerialName("auto_tunnel_on_ethernet") val autoTunnelOnEthernet: Boolean = false,
+    @SerialName("auto_tunnel_ethernet_network_id") val autoTunnelEthernetNetworkId: String? = null,
     @SerialName("auto_tunnel_stop_on_no_internet") val autoTunnelStopOnNoInternet: Boolean = true,
     @SerialName("auto_tunnel_pause_on_captive_portal") val autoTunnelPauseOnCaptivePortal: Boolean = true,
     @SerialName("auto_tunnel_wifi_stop_delay_sec")
@@ -137,8 +141,22 @@ data class PortableAppSettings(
     @SerialName("custom_hosts") val customHosts: List<String> = emptyList(),
     @SerialName("update_check_interval") val updateCheckInterval: String = "off",
 ) {
-    fun normalized(): PortableAppSettings =
-        copy(
+    fun normalized(): PortableAppSettings {
+        val normalizedTrusted =
+            trustedWifiSsids
+                .mapNotNull(::normalizeWifiSsid)
+                .toSet()
+        val normalizedMappings =
+            buildMap {
+                for ((rawSsid, rawNetworkId) in wifiSsidNetworkMappings) {
+                    val ssid = normalizeWifiSsid(rawSsid) ?: continue
+                    val networkId = rawNetworkId.trim().takeIf { it.isNotEmpty() } ?: continue
+                    if (ssid !in normalizedTrusted) {
+                        put(ssid, networkId)
+                    }
+                }
+            }
+        return copy(
             themeMode = if (themeMode in VALID_THEME_MODES) themeMode else "system",
             networksSortMode = NetworkSortMode.fromWireValue(networksSortMode).wireValue,
             splitTunnelApps =
@@ -149,10 +167,11 @@ data class PortableAppSettings(
                 pinnedPeers
                     .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
                     .toSet(),
-            trustedWifiSsids =
-                trustedWifiSsids
-                    .mapNotNull(::normalizeWifiSsid)
-                    .toSet(),
+            trustedWifiSsids = normalizedTrusted,
+            wifiSsidNetworkMappings = normalizedMappings,
+            autoTunnelUntrustedWifiNetworkId = autoTunnelUntrustedWifiNetworkId?.trim()?.takeIf { it.isNotEmpty() },
+            autoTunnelMobileDataNetworkId = autoTunnelMobileDataNetworkId?.trim()?.takeIf { it.isNotEmpty() },
+            autoTunnelEthernetNetworkId = autoTunnelEthernetNetworkId?.trim()?.takeIf { it.isNotEmpty() },
             autoTunnelWifiStopDelaySec =
                 autoTunnelWifiStopDelaySec.coerceIn(
                     AutoTunnelConfig.MIN_WIFI_STOP_DELAY_SEC..AutoTunnelConfig.MAX_WIFI_STOP_DELAY_SEC,
@@ -165,6 +184,7 @@ data class PortableAppSettings(
             customHosts = customHosts.map { it.trim() }.filter { it.isNotEmpty() },
             updateCheckInterval = if (updateCheckInterval in VALID_UPDATE_INTERVALS) updateCheckInterval else "off",
         )
+    }
 
     companion object {
         private val VALID_THEME_MODES = setOf("system", "light", "dark")
@@ -183,10 +203,14 @@ data class PortableAppSettings(
                 allowAutomationIntents = settings.allowAutomationIntents,
                 autoTunnelEnabled = settings.autoTunnelEnabled,
                 trustedWifiSsids = settings.trustedWifiSsids,
+                wifiSsidNetworkMappings = settings.wifiSsidNetworkMappings,
                 autoTunnelUseWildcards = settings.autoTunnelUseWildcards,
                 autoTunnelOnUntrustedWifi = settings.autoTunnelOnUntrustedWifi,
+                autoTunnelUntrustedWifiNetworkId = settings.autoTunnelUntrustedWifiNetworkId,
                 autoTunnelOnMobileData = settings.autoTunnelOnMobileData,
+                autoTunnelMobileDataNetworkId = settings.autoTunnelMobileDataNetworkId,
                 autoTunnelOnEthernet = settings.autoTunnelOnEthernet,
+                autoTunnelEthernetNetworkId = settings.autoTunnelEthernetNetworkId,
                 autoTunnelStopOnNoInternet = settings.autoTunnelStopOnNoInternet,
                 autoTunnelPauseOnCaptivePortal = settings.autoTunnelPauseOnCaptivePortal,
                 autoTunnelWifiStopDelaySec = settings.autoTunnelWifiStopDelaySec,
