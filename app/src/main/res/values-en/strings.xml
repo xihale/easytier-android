@@ -1364,7 +1364,7 @@
     <string name="security_auto_lock_option_60s">60 seconds (default)</string>
     <string name="security_auto_lock_option_5m">5 minutes</string>
     <string name="security_lock_quick_controls_title">Lock quick controls</string>
-    <string name="security_lock_quick_controls_subtitle">Require unlock before toggling VPN or Auto-Tunnel tiles</string>
+    <string name="security_lock_quick_controls_subtitle">Require unlock before using tiles, widgets, or shortcuts</string>
     <string name="security_screen_protection_title">Screen protection</string>
     <string name="security_screen_protection_subtitle">Hide EasyTier in Recents and block screenshots across all screens</string>
     <string name="security_footer_note">Uses your Android screen lock. Brief switches to VPN permission or file pickers stay unlocked during the grace timer.</string>

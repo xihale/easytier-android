@@ -1330,7 +1330,7 @@
     <string name="security_auto_lock_option_60s">60 秒（默认）</string>
     <string name="security_auto_lock_option_5m">5 分钟</string>
     <string name="security_lock_quick_controls_title">锁定快捷控制</string>
-    <string name="security_lock_quick_controls_subtitle">切换 VPN 或自动隧道快捷磁贴前需先解锁应用</string>
+    <string name="security_lock_quick_controls_subtitle">使用快捷磁贴、桌面小组件或快捷方式前需先解锁应用</string>
     <string name="security_screen_protection_title">防截屏保护</string>
     <string name="security_screen_protection_subtitle">在最近任务中隐藏预览，并在所有界面禁止截屏与录屏</string>
     <string name="security_footer_note">使用您的 Android 系统锁屏凭据。在宽限时间内短暂切换至 VPN 授权框或文件选择器不会重复触发解锁。</string>
@@ -1347,7 +1347,7 @@
     <string name="app_lock_gate_unlock_button">解锁</string>
     <string name="app_lock_gate_prompt_title">解锁 EasyTier</string>
     <string name="app_lock_gate_prompt_subtitle">使用指纹、面容或设备锁屏密码继续</string>
-    <string name="security_quick_control_locked_toast">EasyTier 已锁定，请先解锁后再使用快捷磁贴</string>
+    <string name="security_quick_control_locked_toast">EasyTier 已锁定，请先解锁后再使用快捷控制</string>
     <!-- 加密完整备份与恢复 -->
     <string name="settings_backup_restore">备份与恢复</string>
     <string name="settings_backup_restore_subtitle">加密归档所有网络配置与应用偏好（.etbackup）</string>
