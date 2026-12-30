@@ -11,6 +11,9 @@ import android.os.StrictMode
 import android.provider.OpenableColumns
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -18,9 +21,11 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performSemanticsAction
@@ -1259,5 +1264,68 @@ class BackupRestoreSheetTest {
         composeRule
             .onNodeWithText("Initial error")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+    }
+
+    @Test
+    fun `RestoreBackupTabContent syncs passphrase edits, visibility toggle, and external clear`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val encryptedInspection =
+            BackupInspection(
+                header = BackupEnvelopeHeader(encrypted = true),
+                rawBytes = byteArrayOf(1, 2, 3),
+            )
+        var passphrase by mutableStateOf("")
+        var passphraseVisible by mutableStateOf(false)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column {
+                    RestoreBackupTabContent(
+                        currentSummary = testSummary(hasNetworkSecrets = false),
+                        selectedFileName = "mesh.etbackup",
+                        inspectedBackup = encryptedInspection,
+                        passphrase = passphrase,
+                        passphraseVisible = passphraseVisible,
+                        preparedRestore = null,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = { passphrase = it },
+                        onTogglePassphraseVisibility = { passphraseVisible = !passphraseVisible },
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                }
+            }
+        }
+
+        val restoreField = composeRule.onNodeWithText(context.getString(R.string.backup_passphrase_label))
+        restoreField.performTextInput("top-secret")
+        composeRule.waitForIdle()
+        assertEquals("top-secret", passphrase)
+
+        composeRule
+            .onNodeWithContentDescription(context.getString(R.string.backup_cd_toggle_passphrase))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertTrue(passphraseVisible)
+        restoreField.assertTextEquals(
+            context.getString(R.string.backup_passphrase_label),
+            "top-secret",
+        )
+
+        // External reset (e.g., clearSensitiveState or unlock reset) immediately clears the secure field buffer
+        composeRule.runOnUiThread {
+            passphrase = ""
+        }
+        composeRule.waitForIdle()
+        restoreField.assertTextEquals(
+            context.getString(R.string.backup_passphrase_label),
+            "",
+        )
     }
 }
