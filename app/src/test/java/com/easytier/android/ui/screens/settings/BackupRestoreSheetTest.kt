@@ -18,6 +18,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -1259,5 +1260,103 @@ class BackupRestoreSheetTest {
         composeRule
             .onNodeWithText("Initial error")
             .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+    }
+
+    @Test
+    fun `RestoreBackupTabContent renders SplitTunnelMode Off and disables primary buttons while busy`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val splitOffSummary =
+            testSummary(hasNetworkSecrets = false).copy(
+                splitTunnelMode = SplitTunnelMode.Off,
+                splitTunnelAppCount = 0,
+            )
+        val preparedSplitOff =
+            PreparedBackupRestore(
+                header = BackupEnvelopeHeader(encrypted = false),
+                payload = BackupPayload(),
+                summary = splitOffSummary,
+            )
+        val encryptedInspection =
+            BackupInspection(
+                header = BackupEnvelopeHeader(encrypted = true),
+                rawBytes = byteArrayOf(1, 2, 3),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column {
+                    RestoreBackupTabContent(
+                        currentSummary = splitOffSummary,
+                        selectedFileName = null,
+                        inspectedBackup = null,
+                        passphrase = "",
+                        passphraseVisible = false,
+                        preparedRestore = preparedSplitOff,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = true,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                    RestoreBackupTabContent(
+                        currentSummary = splitOffSummary,
+                        selectedFileName = "locked.etbackup",
+                        inspectedBackup = encryptedInspection,
+                        passphrase = "secret",
+                        passphraseVisible = false,
+                        preparedRestore = null,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = true,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                    RestoreBackupTabContent(
+                        currentSummary = splitOffSummary,
+                        selectedFileName = null,
+                        inspectedBackup = null,
+                        passphrase = "",
+                        passphraseVisible = false,
+                        preparedRestore = null,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = true,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_included_split_tunnel_off))
+            .assertExists()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_action_confirm_restore))
+            .assertIsNotEnabled()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_action_unlock_preview))
+            .assertIsNotEnabled()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_action_choose_file))
+            .assertIsNotEnabled()
     }
 }
