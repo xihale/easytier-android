@@ -24,6 +24,7 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
+import kotlin.io.encoding.Base64
 
 /**
  * Codec for EasyTier `.etbackup` full-app backup archives.
@@ -140,8 +141,8 @@ object BackupArchiveCodec {
                         cipher = CIPHER_TRANSFORMATION,
                         kdf = KDF_ALGORITHM,
                         kdfIterations = kdfIterations,
-                        saltB64 = encodeBase64(salt),
-                        ivB64 = encodeBase64(iv),
+                        saltB64 = Base64.encode(salt),
+                        ivB64 = Base64.encode(iv),
                         createdAt = normalizedPayload.createdAt,
                         appVersion = normalizedPayload.appVersion,
                     )
@@ -329,8 +330,8 @@ object BackupArchiveCodec {
         ciphertext: ByteArray,
         passphrase: CharArray,
     ): ByteArray {
-        val salt = decodeBase64(header.saltB64!!)
-        val iv = decodeBase64(header.ivB64!!)
+        val salt = decodeHeaderBase64(header.saltB64!!)
+        val iv = decodeHeaderBase64(header.ivB64!!)
         if (salt.size != SALT_BYTES || iv.size != IV_BYTES) {
             throw BackupInvalidFormatException("Invalid salt or IV size in backup header")
         }
@@ -557,65 +558,15 @@ object BackupArchiveCodec {
         }
     }
 
-    private const val BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-    private val BASE64_DECODE_TABLE =
-        IntArray(128) { -1 }.apply {
-            for (i in BASE64_ALPHABET.indices) {
-                this[BASE64_ALPHABET[i].code] = i
-            }
-        }
-
-    internal fun encodeBase64(data: ByteArray): String {
-        val sb = StringBuilder(((data.size + 2) / 3) * 4)
-        var i = 0
-        while (i < data.size) {
-            val b0 = data[i].toInt() and 0xFF
-            val b1 = if (i + 1 < data.size) data[i + 1].toInt() and 0xFF else 0
-            val b2 = if (i + 2 < data.size) data[i + 2].toInt() and 0xFF else 0
-            val triple = (b0 shl 16) or (b1 shl 8) or b2
-            sb.append(BASE64_ALPHABET[(triple ushr 18) and 0x3F])
-            sb.append(BASE64_ALPHABET[(triple ushr 12) and 0x3F])
-            sb.append(if (i + 1 < data.size) BASE64_ALPHABET[(triple ushr 6) and 0x3F] else '=')
-            sb.append(if (i + 2 < data.size) BASE64_ALPHABET[triple and 0x3F] else '=')
-            i += 3
-        }
-        return sb.toString()
-    }
-
-    internal fun decodeBase64(input: String): ByteArray {
+    private fun decodeHeaderBase64(input: String): ByteArray {
         val clean = input.trim()
-        if (clean.isEmpty() || clean.length % 4 != 0) {
+        if (clean.isEmpty()) {
             throw BackupInvalidFormatException("Invalid Base64 encoding in backup header")
         }
-        var padding = 0
-        if (clean.endsWith("==")) {
-            padding = 2
-        } else if (clean.endsWith("=")) {
-            padding = 1
+        return try {
+            Base64.decode(clean)
+        } catch (e: IllegalArgumentException) {
+            throw BackupInvalidFormatException("Invalid Base64 encoding in backup header", e)
         }
-        val outLen = (clean.length / 4) * 3 - padding
-        val out = ByteArray(outLen)
-        var outIdx = 0
-        var i = 0
-        while (i < clean.length) {
-            val c0 = decodeBase64Char(clean[i])
-            val c1 = decodeBase64Char(clean[i + 1])
-            val c2 = if (clean[i + 2] == '=') 0 else decodeBase64Char(clean[i + 2])
-            val c3 = if (clean[i + 3] == '=') 0 else decodeBase64Char(clean[i + 3])
-            val triple = (c0 shl 18) or (c1 shl 12) or (c2 shl 6) or c3
-            if (outIdx < outLen) out[outIdx++] = ((triple ushr 16) and 0xFF).toByte()
-            if (outIdx < outLen) out[outIdx++] = ((triple ushr 8) and 0xFF).toByte()
-            if (outIdx < outLen) out[outIdx++] = (triple and 0xFF).toByte()
-            i += 4
-        }
-        return out
-    }
-
-    private fun decodeBase64Char(ch: Char): Int {
-        val code = ch.code
-        if (code >= BASE64_DECODE_TABLE.size || BASE64_DECODE_TABLE[code] < 0) {
-            throw BackupInvalidFormatException("Invalid Base64 character in backup header")
-        }
-        return BASE64_DECODE_TABLE[code]
     }
 }
