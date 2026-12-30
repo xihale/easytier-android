@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.SharedPreferences
 import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.data.update.ReleaseInfo
 import com.easytier.android.util.DnsServers
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -20,6 +21,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -632,6 +634,175 @@ class SettingsRepositoryTest {
                             it.autoTunnelEthernetNetworkId == null &&
                             it.trustedWifiSsids.isEmpty() &&
                             it.wifiSsidNetworkMappings.isEmpty()
+                    }
+                }
+            }
+            Unit
+        }
+
+    @Test
+    fun `getCurrentSettings matches settings flow on security fields and updates boot cache`() =
+        runBlocking {
+            try {
+                repo.setAppLockEnabled(true)
+                repo.setAppLockTimeoutSec(AppLockTimeout.FIVE_MIN_SEC)
+                repo.setLockQuickControls(true)
+                repo.setScreenProtectionEnabled(true)
+
+                val streamed =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            it.appLockEnabled &&
+                                it.appLockTimeoutSec == AppLockTimeout.FIVE_MIN_SEC &&
+                                it.lockQuickControls &&
+                                it.screenProtectionEnabled
+                        }
+                    }
+                val current = repo.getCurrentSettings()
+
+                assertTrue(current.appLockEnabled)
+                assertEquals(AppLockTimeout.FIVE_MIN_SEC, current.appLockTimeoutSec)
+                assertTrue(current.lockQuickControls)
+                assertTrue(current.screenProtectionEnabled)
+                assertEquals(streamed, current)
+
+                val bootPrefs =
+                    ApplicationProvider
+                        .getApplicationContext<Context>()
+                        .getSharedPreferences(SettingsRepository.BOOT_PREFS_NAME, Context.MODE_PRIVATE)
+                assertTrue(bootPrefs.getBoolean(SettingsRepository.BOOT_APP_LOCK_ENABLED_KEY, false))
+                assertTrue(bootPrefs.getBoolean(SettingsRepository.BOOT_SCREEN_PROTECTION_KEY, false))
+            } finally {
+                repo.setAppLockEnabled(false)
+                repo.setAppLockTimeoutSec(AppLockTimeout.DEFAULT_SEC)
+                repo.setLockQuickControls(false)
+                repo.setScreenProtectionEnabled(false)
+                withTimeout(15_000) {
+                    repo.settings.first {
+                        !it.appLockEnabled &&
+                            it.appLockTimeoutSec == AppLockTimeout.DEFAULT_SEC &&
+                            !it.lockQuickControls &&
+                            !it.screenProtectionEnabled
+                    }
+                }
+            }
+            Unit
+        }
+
+    @Test
+    fun `pending update clears via clearPendingUpdate and recordUpdateCheck`() =
+        runBlocking {
+            val release =
+                ReleaseInfo(
+                    version = "1.2.3",
+                    url = "https://github.com/xihale/easytier-android/releases/tag/v1.2.3",
+                    notes = "Bug fixes",
+                    apkUrl = "https://example.com/app-v1.2.3.apk",
+                    apkSize = 12_345_678L,
+                    apkSha256 = "abcdef0123456789",
+                    apkChecksumUrl = "https://example.com/app-v1.2.3.apk.sha256",
+                )
+            try {
+                repo.recordUpdateCheck(checkedAt = 1_700_000_000_000L, pendingUpdate = release)
+                val recorded =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            it.lastUpdateCheckAt == 1_700_000_000_000L &&
+                                it.pendingUpdateVersion == release.version
+                        }
+                    }
+                assertEquals(recorded, repo.getCurrentSettings())
+                assertEquals(release.url, recorded.pendingUpdateUrl)
+                assertEquals(release.notes, recorded.pendingUpdateNotes)
+                assertEquals(release.apkUrl, recorded.pendingUpdateApkUrl)
+                assertEquals(release.apkSize, recorded.pendingUpdateApkSize)
+                assertEquals(release.apkSha256, recorded.pendingUpdateApkSha256)
+                assertEquals(release.apkChecksumUrl, recorded.pendingUpdateApkChecksumUrl)
+
+                repo.clearPendingUpdate()
+                val afterClear =
+                    withTimeout(15_000) {
+                        repo.settings.first { it.pendingUpdateVersion.isEmpty() }
+                    }
+                assertEquals(1_700_000_000_000L, afterClear.lastUpdateCheckAt)
+                assertEquals("", afterClear.pendingUpdateUrl)
+                assertEquals("", afterClear.pendingUpdateNotes)
+                assertEquals("", afterClear.pendingUpdateApkUrl)
+                assertEquals(0L, afterClear.pendingUpdateApkSize)
+                assertEquals("", afterClear.pendingUpdateApkSha256)
+                assertEquals("", afterClear.pendingUpdateApkChecksumUrl)
+                assertEquals(afterClear, repo.getCurrentSettings())
+
+                repo.recordUpdateCheck(checkedAt = 1_700_000_050_000L, pendingUpdate = release)
+                withTimeout(15_000) { repo.settings.first { it.pendingUpdateVersion == release.version } }
+
+                repo.recordUpdateCheck(checkedAt = 1_700_000_100_000L, clearPending = true)
+                val afterRecordClear =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            it.lastUpdateCheckAt == 1_700_000_100_000L &&
+                                it.pendingUpdateVersion.isEmpty()
+                        }
+                    }
+                assertEquals("", afterRecordClear.pendingUpdateUrl)
+                assertEquals("", afterRecordClear.pendingUpdateNotes)
+                assertEquals("", afterRecordClear.pendingUpdateApkUrl)
+                assertEquals(0L, afterRecordClear.pendingUpdateApkSize)
+                assertEquals("", afterRecordClear.pendingUpdateApkSha256)
+                assertEquals("", afterRecordClear.pendingUpdateApkChecksumUrl)
+                assertEquals(afterRecordClear, repo.getCurrentSettings())
+            } finally {
+                repo.recordUpdateCheck(checkedAt = 0L, clearPending = true)
+                withTimeout(15_000) {
+                    repo.settings.first { it.lastUpdateCheckAt == 0L && it.pendingUpdateVersion.isEmpty() }
+                }
+            }
+            Unit
+        }
+
+    @Test
+    fun `nullable target network IDs normalize whitespace and clear on null or blank`() =
+        runBlocking {
+            try {
+                repo.setAutoTunnelUntrustedWifiNetworkId("  net-wifi  ")
+                repo.setAutoTunnelMobileDataNetworkId("  net-mobile  ")
+                repo.setAutoTunnelEthernetNetworkId("  net-eth  ")
+
+                val populated =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            it.autoTunnelUntrustedWifiNetworkId == "net-wifi" &&
+                                it.autoTunnelMobileDataNetworkId == "net-mobile" &&
+                                it.autoTunnelEthernetNetworkId == "net-eth"
+                        }
+                    }
+                assertEquals(populated, repo.getCurrentSettings())
+
+                repo.setAutoTunnelUntrustedWifiNetworkId(null)
+                repo.setAutoTunnelMobileDataNetworkId("   ")
+                repo.setAutoTunnelEthernetNetworkId("")
+
+                val cleared =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            it.autoTunnelUntrustedWifiNetworkId == null &&
+                                it.autoTunnelMobileDataNetworkId == null &&
+                                it.autoTunnelEthernetNetworkId == null
+                        }
+                    }
+                assertNull(cleared.autoTunnelUntrustedWifiNetworkId)
+                assertNull(cleared.autoTunnelMobileDataNetworkId)
+                assertNull(cleared.autoTunnelEthernetNetworkId)
+                assertEquals(cleared, repo.getCurrentSettings())
+            } finally {
+                repo.setAutoTunnelUntrustedWifiNetworkId(null)
+                repo.setAutoTunnelMobileDataNetworkId(null)
+                repo.setAutoTunnelEthernetNetworkId(null)
+                withTimeout(15_000) {
+                    repo.settings.first {
+                        it.autoTunnelUntrustedWifiNetworkId == null &&
+                            it.autoTunnelMobileDataNetworkId == null &&
+                            it.autoTunnelEthernetNetworkId == null
                     }
                 }
             }
