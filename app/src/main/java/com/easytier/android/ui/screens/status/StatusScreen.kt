@@ -379,7 +379,7 @@ private fun projectLocalNode(
     )
 }
 
-private fun projectLocalNodesFromStates(
+internal fun projectLocalNodesFromStates(
     states: Map<String, InstanceState>,
     savedNetworks: List<SavedNetwork> = emptyList(),
 ): LocalNodeListUiModel {
@@ -460,11 +460,6 @@ internal fun projectPeerLiveMetrics(
     }
     return metrics ?: emptyMap()
 }
-
-internal fun projectLocalNodes(
-    states: Map<String, InstanceState>,
-    savedNetworks: List<SavedNetwork> = emptyList(),
-): LocalNodeListUiModel = projectLocalNodesFromStates(states, savedNetworks)
 
 private fun projectExitNodeSummaries(exitNodes: List<NetworkExitNodeUiModel>): ExitNodeSummaryListUiModel =
     if (exitNodes.isEmpty()) {

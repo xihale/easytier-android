@@ -1,6 +1,8 @@
 package com.easytier.android.data.store
 
 import android.content.Context
+import android.content.SharedPreferences
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
@@ -270,85 +272,7 @@ class SettingsRepository(
                             cachedCustomHosts = parsed
                             parsed
                         }
-                    val trustedSsids =
-                        p[Keys.TRUSTED_WIFI_SSIDS]
-                            .orEmpty()
-                            .mapNotNull(::normalizeWifiSsid)
-                            .toSet()
-                    val ssidMappings =
-                        decodeWifiSsidNetworkMappings(p[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
-                            .filterKeys { it !in trustedSsids }
-                    AppSettings(
-                        themeMode = p[Keys.THEME] ?: "system",
-                        networksSortMode = NetworkSortMode.fromWireValue(p[Keys.NETWORKS_SORT_MODE]),
-                        enableVpn = p[Keys.ENABLE_VPN] ?: true,
-                        splitTunnelMode = SplitTunnelMode.fromWireValue(p[Keys.SPLIT_TUNNEL_MODE]),
-                        splitTunnelApps =
-                            p[Keys.SPLIT_TUNNEL_APPS]
-                                .orEmpty()
-                                .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-                                .toSet(),
-                        pinnedPeers =
-                            p[Keys.PINNED_PEERS]
-                                .orEmpty()
-                                .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
-                                .toSet(),
-                        allowLanAccess = p[Keys.ALLOW_LAN_ACCESS] ?: false,
-                        autoStartOnBoot = p[Keys.AUTO_START] ?: false,
-                        allowAutomationIntents = p[Keys.ALLOW_AUTOMATION_INTENTS] ?: false,
-                        appLockEnabled = p[Keys.APP_LOCK_ENABLED] ?: false,
-                        appLockTimeoutSec = AppLockTimeout.sanitize(p[Keys.APP_LOCK_TIMEOUT_SEC]),
-                        lockQuickControls = p[Keys.LOCK_QUICK_CONTROLS] ?: false,
-                        screenProtectionEnabled = p[Keys.SCREEN_PROTECTION_ENABLED] ?: false,
-                        serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
-                        notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
-                        batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
-                        quickTileAdded = p[Keys.QUICK_TILE_ADDED] ?: false,
-                        autoTunnelEnabled = p[Keys.AUTO_TUNNEL_ENABLED] ?: false,
-                        trustedWifiSsids = trustedSsids,
-                        wifiSsidNetworkMappings = ssidMappings,
-                        autoTunnelUseWildcards = p[Keys.AUTO_TUNNEL_USE_WILDCARDS] ?: false,
-                        autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
-                        autoTunnelUntrustedWifiNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID]),
-                        autoTunnelOnMobileData = p[Keys.AUTO_TUNNEL_MOBILE_DATA] ?: true,
-                        autoTunnelMobileDataNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID]),
-                        autoTunnelOnEthernet = p[Keys.AUTO_TUNNEL_ETHERNET] ?: false,
-                        autoTunnelEthernetNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID]),
-                        autoTunnelStopOnNoInternet = p[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] ?: true,
-                        autoTunnelPauseOnCaptivePortal = p[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] ?: true,
-                        autoTunnelWifiStopDelaySec =
-                            (p[Keys.AUTO_TUNNEL_WIFI_STOP_DELAY_SEC] ?: AutoTunnelConfig.DEFAULT_WIFI_STOP_DELAY_SEC)
-                                .coerceIn(AutoTunnelConfig.MIN_WIFI_STOP_DELAY_SEC..AutoTunnelConfig.MAX_WIFI_STOP_DELAY_SEC),
-                        autoTunnelTileAdded = p[Keys.AUTO_TUNNEL_TILE_ADDED] ?: false,
-                        idleSleepMinutes = (p[Keys.IDLE_SLEEP_MIN] ?: 10).coerceIn(0..240),
-                        sleepScheduleEnabled = p[Keys.SLEEP_SCHEDULE_ENABLED] ?: false,
-                        sleepScheduleStartMinutes = (p[Keys.SLEEP_SCHEDULE_START_MIN] ?: (23 * 60)).coerceIn(0 until 1440),
-                        sleepScheduleEndMinutes = (p[Keys.SLEEP_SCHEDULE_END_MIN] ?: (7 * 60)).coerceIn(0 until 1440),
-                        keepAwakeWhileCharging = p[Keys.KEEP_AWAKE_CHARGING] ?: true,
-                        keepAwakeOnWirelessDebugging = p[Keys.KEEP_AWAKE_WIRELESS_DEBUGGING] ?: false,
-                        enableSocks5 = p[Keys.SOCKS5_ENABLED] ?: false,
-                        socks5Port = p[Keys.SOCKS5_PORT] ?: 1080,
-                        // 键缺失 = 用默认双 DoT 上游；键存在但为空串 = 用户显式清空，用核心内置回退
-                        dnsServers =
-                            p[Keys.DNS_SERVERS].let { raw ->
-                                when (raw) {
-                                    null -> DnsServers.DEFAULT_SERVERS
-                                    else -> raw.split('\n').filter { it.isNotBlank() }
-                                }
-                            },
-                        customHosts = parsedCustomHosts,
-                        updateCheckInterval = p[Keys.UPDATE_INTERVAL] ?: "off",
-                        lastUpdateCheckAt = p[Keys.LAST_UPDATE_CHECK] ?: 0L,
-                        pendingUpdateVersion = p[Keys.PENDING_VERSION] ?: "",
-                        pendingUpdateUrl = p[Keys.PENDING_URL] ?: "",
-                        pendingUpdateNotes = p[Keys.PENDING_NOTES] ?: "",
-                        pendingUpdateApkUrl = p[Keys.PENDING_APK_URL] ?: "",
-                        pendingUpdateApkSize = p[Keys.PENDING_APK_SIZE] ?: 0L,
-                        pendingUpdateApkSha256 = p[Keys.PENDING_APK_SHA256] ?: "",
-                        pendingUpdateApkChecksumUrl = p[Keys.PENDING_APK_CHECKSUM_URL] ?: "",
-                        updateCheckEtag = p[Keys.UPDATE_CHECK_ETAG] ?: "",
-                        updateCheckCachedVersion = p[Keys.UPDATE_CHECK_CACHED_VERSION] ?: "",
-                    )
+                    mapPreferencesToAppSettings(p, parsedCustomHosts)
                 }.distinctUntilChanged()
                 .onEach { snapshot ->
                     latestSnapshot = snapshot
@@ -398,18 +322,10 @@ class SettingsRepository(
      */
     suspend fun restorePortableSettings(portable: PortableAppSettings) {
         val normalized = portable.normalized()
-        synchronized(bootCacheLock) {
-            if (!disableBootCacheSyncForTest) {
-                cachedBootThemeMode = normalized.themeMode
-            }
-        }
-        withContext(ioDispatcher) {
-            synchronized(bootCacheLock) {
-                if (!disableBootCacheSyncForTest) {
-                    bootPrefs.edit().putString(BOOT_THEME_KEY, normalized.themeMode).apply()
-                }
-            }
-        }
+        syncBootCache(
+            updateMemory = { cachedBootThemeMode = normalized.themeMode },
+            updatePrefs = { putString(BOOT_THEME_KEY, normalized.themeMode) },
+        )
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.THEME] = normalized.themeMode
             prefs[Keys.NETWORKS_SORT_MODE] = normalized.networksSortMode
@@ -429,14 +345,11 @@ class SettingsRepository(
             }
             prefs[Keys.AUTO_TUNNEL_USE_WILDCARDS] = normalized.autoTunnelUseWildcards
             prefs[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] = normalized.autoTunnelOnUntrustedWifi
-            normalized.autoTunnelUntrustedWifiNetworkId?.let { prefs[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID] = it }
-                ?: prefs.remove(Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID)
+            prefs.setOrRemove(Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID, normalized.autoTunnelUntrustedWifiNetworkId)
             prefs[Keys.AUTO_TUNNEL_MOBILE_DATA] = normalized.autoTunnelOnMobileData
-            normalized.autoTunnelMobileDataNetworkId?.let { prefs[Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID] = it }
-                ?: prefs.remove(Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID)
+            prefs.setOrRemove(Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID, normalized.autoTunnelMobileDataNetworkId)
             prefs[Keys.AUTO_TUNNEL_ETHERNET] = normalized.autoTunnelOnEthernet
-            normalized.autoTunnelEthernetNetworkId?.let { prefs[Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID] = it }
-                ?: prefs.remove(Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID)
+            prefs.setOrRemove(Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID, normalized.autoTunnelEthernetNetworkId)
             prefs[Keys.AUTO_TUNNEL_STOP_NO_INTERNET] = normalized.autoTunnelStopOnNoInternet
             prefs[Keys.AUTO_TUNNEL_PAUSE_CAPTIVE_PORTAL] = normalized.autoTunnelPauseOnCaptivePortal
             prefs[Keys.AUTO_TUNNEL_WIFI_STOP_DELAY_SEC] = normalized.autoTunnelWifiStopDelaySec
@@ -457,8 +370,16 @@ class SettingsRepository(
     private fun mapPreferencesToAppSettings(
         p: Preferences,
         parsedCustomHosts: List<String>? = null,
-    ): AppSettings =
-        AppSettings(
+    ): AppSettings {
+        val trustedSsids =
+            p[Keys.TRUSTED_WIFI_SSIDS]
+                .orEmpty()
+                .mapNotNull(::normalizeWifiSsid)
+                .toSet()
+        val ssidMappings =
+            decodeWifiSsidNetworkMappings(p[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
+                .filterKeys { it !in trustedSsids }
+        return AppSettings(
             themeMode = p[Keys.THEME] ?: "system",
             networksSortMode = NetworkSortMode.fromWireValue(p[Keys.NETWORKS_SORT_MODE]),
             enableVpn = p[Keys.ENABLE_VPN] ?: true,
@@ -476,26 +397,17 @@ class SettingsRepository(
             allowLanAccess = p[Keys.ALLOW_LAN_ACCESS] ?: false,
             autoStartOnBoot = p[Keys.AUTO_START] ?: false,
             allowAutomationIntents = p[Keys.ALLOW_AUTOMATION_INTENTS] ?: false,
+            appLockEnabled = p[Keys.APP_LOCK_ENABLED] ?: false,
+            appLockTimeoutSec = AppLockTimeout.sanitize(p[Keys.APP_LOCK_TIMEOUT_SEC]),
+            lockQuickControls = p[Keys.LOCK_QUICK_CONTROLS] ?: false,
+            screenProtectionEnabled = p[Keys.SCREEN_PROTECTION_ENABLED] ?: false,
             serviceDesiredRunning = p[Keys.SERVICE_DESIRED_RUNNING] ?: false,
             notificationPermissionPrompted = p[Keys.NOTIFICATION_PERMISSION_PROMPTED] ?: false,
             batteryOptimizationPrompted = p[Keys.BATTERY_OPTIMIZATION_PROMPTED] ?: false,
             quickTileAdded = p[Keys.QUICK_TILE_ADDED] ?: false,
             autoTunnelEnabled = p[Keys.AUTO_TUNNEL_ENABLED] ?: false,
-            trustedWifiSsids =
-                p[Keys.TRUSTED_WIFI_SSIDS]
-                    .orEmpty()
-                    .mapNotNull(::normalizeWifiSsid)
-                    .toSet(),
-            wifiSsidNetworkMappings =
-                run {
-                    val trusted =
-                        p[Keys.TRUSTED_WIFI_SSIDS]
-                            .orEmpty()
-                            .mapNotNull(::normalizeWifiSsid)
-                            .toSet()
-                    decodeWifiSsidNetworkMappings(p[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
-                        .filterKeys { it !in trusted }
-                },
+            trustedWifiSsids = trustedSsids,
+            wifiSsidNetworkMappings = ssidMappings,
             autoTunnelUseWildcards = p[Keys.AUTO_TUNNEL_USE_WILDCARDS] ?: false,
             autoTunnelOnUntrustedWifi = p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI] ?: true,
             autoTunnelUntrustedWifiNetworkId = normalizeTargetNetworkId(p[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID]),
@@ -544,6 +456,7 @@ class SettingsRepository(
             updateCheckEtag = p[Keys.UPDATE_CHECK_ETAG] ?: "",
             updateCheckCachedVersion = p[Keys.UPDATE_CHECK_CACHED_VERSION] ?: "",
         )
+    }
 
     /**
      * 非阻塞获取首帧初始设置：优先内存最新快照，其次后台 IO 预热的主题模式缓存，
@@ -605,18 +518,10 @@ class SettingsRepository(
     suspend fun setAllowLanAccess(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_LAN_ACCESS] = enabled }
 
     suspend fun setThemeMode(mode: String) {
-        synchronized(bootCacheLock) {
-            if (!disableBootCacheSyncForTest) {
-                cachedBootThemeMode = mode
-            }
-        }
-        withContext(ioDispatcher) {
-            synchronized(bootCacheLock) {
-                if (!disableBootCacheSyncForTest) {
-                    bootPrefs.edit().putString(BOOT_THEME_KEY, mode).apply()
-                }
-            }
-        }
+        syncBootCache(
+            updateMemory = { cachedBootThemeMode = mode },
+            updatePrefs = { putString(BOOT_THEME_KEY, mode) },
+        )
         context.settingsDataStore.edit { it[Keys.THEME] = mode }
     }
 
@@ -625,18 +530,10 @@ class SettingsRepository(
     suspend fun setAllowAutomationIntents(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.ALLOW_AUTOMATION_INTENTS] = enabled }
 
     suspend fun setAppLockEnabled(enabled: Boolean) {
-        synchronized(bootCacheLock) {
-            if (!disableBootCacheSyncForTest) {
-                cachedBootAppLockEnabled = enabled
-            }
-        }
-        withContext(ioDispatcher) {
-            synchronized(bootCacheLock) {
-                if (!disableBootCacheSyncForTest) {
-                    bootPrefs.edit().putBoolean(BOOT_APP_LOCK_ENABLED_KEY, enabled).apply()
-                }
-            }
-        }
+        syncBootCache(
+            updateMemory = { cachedBootAppLockEnabled = enabled },
+            updatePrefs = { putBoolean(BOOT_APP_LOCK_ENABLED_KEY, enabled) },
+        )
         context.settingsDataStore.edit { it[Keys.APP_LOCK_ENABLED] = enabled }
     }
 
@@ -648,18 +545,10 @@ class SettingsRepository(
     suspend fun setLockQuickControls(enabled: Boolean) = context.settingsDataStore.edit { it[Keys.LOCK_QUICK_CONTROLS] = enabled }
 
     suspend fun setScreenProtectionEnabled(enabled: Boolean) {
-        synchronized(bootCacheLock) {
-            if (!disableBootCacheSyncForTest) {
-                cachedBootScreenProtectionEnabled = enabled
-            }
-        }
-        withContext(ioDispatcher) {
-            synchronized(bootCacheLock) {
-                if (!disableBootCacheSyncForTest) {
-                    bootPrefs.edit().putBoolean(BOOT_SCREEN_PROTECTION_KEY, enabled).apply()
-                }
-            }
-        }
+        syncBootCache(
+            updateMemory = { cachedBootScreenProtectionEnabled = enabled },
+            updatePrefs = { putBoolean(BOOT_SCREEN_PROTECTION_KEY, enabled) },
+        )
         context.settingsDataStore.edit { it[Keys.SCREEN_PROTECTION_ENABLED] = enabled }
     }
 
@@ -694,16 +583,7 @@ class SettingsRepository(
             current.add(normalized)
             prefs[Keys.TRUSTED_WIFI_SSIDS] = current
 
-            val mappings =
-                decodeWifiSsidNetworkMappings(prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
-                    .toMutableMap()
-            if (mappings.remove(normalized) != null) {
-                if (mappings.isEmpty()) {
-                    prefs.remove(Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS)
-                } else {
-                    prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS] = encodeWifiSsidNetworkMappings(mappings)
-                }
-            }
+            prefs.removeWifiSsidMapping(normalized)
         }
     }
 
@@ -747,16 +627,7 @@ class SettingsRepository(
     suspend fun removeWifiSsidNetworkMapping(ssid: String) {
         val normalizedSsid = normalizeWifiSsid(ssid) ?: return
         context.settingsDataStore.edit { prefs ->
-            val mappings =
-                decodeWifiSsidNetworkMappings(prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
-                    .toMutableMap()
-            if (mappings.remove(normalizedSsid) != null) {
-                if (mappings.isEmpty()) {
-                    prefs.remove(Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS)
-                } else {
-                    prefs[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS] = encodeWifiSsidNetworkMappings(mappings)
-                }
-            }
+            prefs.removeWifiSsidMapping(normalizedSsid)
         }
     }
 
@@ -769,14 +640,7 @@ class SettingsRepository(
     }
 
     suspend fun setAutoTunnelUntrustedWifiNetworkId(networkId: String?) {
-        val normalized = normalizeTargetNetworkId(networkId)
-        context.settingsDataStore.edit { prefs ->
-            if (normalized == null) {
-                prefs.remove(Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID)
-            } else {
-                prefs[Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID] = normalized
-            }
-        }
+        setNormalizedTargetNetworkId(Keys.AUTO_TUNNEL_UNTRUSTED_WIFI_NETWORK_ID, networkId)
     }
 
     suspend fun setAutoTunnelOnMobileData(enabled: Boolean) {
@@ -784,14 +648,7 @@ class SettingsRepository(
     }
 
     suspend fun setAutoTunnelMobileDataNetworkId(networkId: String?) {
-        val normalized = normalizeTargetNetworkId(networkId)
-        context.settingsDataStore.edit { prefs ->
-            if (normalized == null) {
-                prefs.remove(Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID)
-            } else {
-                prefs[Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID] = normalized
-            }
-        }
+        setNormalizedTargetNetworkId(Keys.AUTO_TUNNEL_MOBILE_DATA_NETWORK_ID, networkId)
     }
 
     suspend fun setAutoTunnelOnEthernet(enabled: Boolean) {
@@ -799,14 +656,7 @@ class SettingsRepository(
     }
 
     suspend fun setAutoTunnelEthernetNetworkId(networkId: String?) {
-        val normalized = normalizeTargetNetworkId(networkId)
-        context.settingsDataStore.edit { prefs ->
-            if (normalized == null) {
-                prefs.remove(Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID)
-            } else {
-                prefs[Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID] = normalized
-            }
-        }
+        setNormalizedTargetNetworkId(Keys.AUTO_TUNNEL_ETHERNET_NETWORK_ID, networkId)
     }
 
     suspend fun setAutoTunnelStopOnNoInternet(enabled: Boolean) {
@@ -872,15 +722,7 @@ class SettingsRepository(
     suspend fun setUpdateInterval(mode: String) = context.settingsDataStore.edit { it[Keys.UPDATE_INTERVAL] = mode }
 
     override suspend fun clearPendingUpdate() {
-        context.settingsDataStore.edit {
-            it.remove(Keys.PENDING_VERSION)
-            it.remove(Keys.PENDING_URL)
-            it.remove(Keys.PENDING_NOTES)
-            it.remove(Keys.PENDING_APK_URL)
-            it.remove(Keys.PENDING_APK_SIZE)
-            it.remove(Keys.PENDING_APK_SHA256)
-            it.remove(Keys.PENDING_APK_CHECKSUM_URL)
-        }
+        context.settingsDataStore.edit { it.clearPendingUpdateKeys() }
     }
 
     override suspend fun recordUpdateCheck(
@@ -902,13 +744,7 @@ class SettingsRepository(
                 }
 
                 clearPending -> {
-                    it.remove(Keys.PENDING_VERSION)
-                    it.remove(Keys.PENDING_URL)
-                    it.remove(Keys.PENDING_NOTES)
-                    it.remove(Keys.PENDING_APK_URL)
-                    it.remove(Keys.PENDING_APK_SIZE)
-                    it.remove(Keys.PENDING_APK_SHA256)
-                    it.remove(Keys.PENDING_APK_CHECKSUM_URL)
+                    it.clearPendingUpdateKeys()
                 }
             }
         }
@@ -934,6 +770,70 @@ class SettingsRepository(
         context.settingsDataStore.edit {
             it.remove(Keys.UPDATE_CHECK_ETAG)
             it.remove(Keys.UPDATE_CHECK_CACHED_VERSION)
+        }
+    }
+
+    private suspend fun syncBootCache(
+        updateMemory: () -> Unit,
+        updatePrefs: SharedPreferences.Editor.() -> Unit,
+    ) {
+        synchronized(bootCacheLock) {
+            if (!disableBootCacheSyncForTest) {
+                updateMemory()
+            }
+        }
+        withContext(ioDispatcher) {
+            synchronized(bootCacheLock) {
+                if (!disableBootCacheSyncForTest) {
+                    val editor = bootPrefs.edit()
+                    editor.updatePrefs()
+                    editor.apply()
+                }
+            }
+        }
+    }
+
+    private fun MutablePreferences.setOrRemove(
+        key: Preferences.Key<String>,
+        value: String?,
+    ) {
+        if (value == null) {
+            remove(key)
+        } else {
+            this[key] = value
+        }
+    }
+
+    private suspend fun setNormalizedTargetNetworkId(
+        key: Preferences.Key<String>,
+        networkId: String?,
+    ) {
+        val normalized = normalizeTargetNetworkId(networkId)
+        context.settingsDataStore.edit { prefs ->
+            prefs.setOrRemove(key, normalized)
+        }
+    }
+
+    private fun MutablePreferences.clearPendingUpdateKeys() {
+        remove(Keys.PENDING_VERSION)
+        remove(Keys.PENDING_URL)
+        remove(Keys.PENDING_NOTES)
+        remove(Keys.PENDING_APK_URL)
+        remove(Keys.PENDING_APK_SIZE)
+        remove(Keys.PENDING_APK_SHA256)
+        remove(Keys.PENDING_APK_CHECKSUM_URL)
+    }
+
+    private fun MutablePreferences.removeWifiSsidMapping(normalizedSsid: String) {
+        val mappings =
+            decodeWifiSsidNetworkMappings(this[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS])
+                .toMutableMap()
+        if (mappings.remove(normalizedSsid) != null) {
+            if (mappings.isEmpty()) {
+                remove(Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS)
+            } else {
+                this[Keys.AUTO_TUNNEL_WIFI_SSID_NETWORK_MAPPINGS] = encodeWifiSsidNetworkMappings(mappings)
+            }
         }
     }
 
@@ -981,7 +881,18 @@ class SettingsRepository(
          * 在 IO 线程预热主题模式与安全锁首帧缓存，避免主线程首帧读取 SharedPreferences 触发磁盘 I/O。
          */
         fun preloadBootTheme(context: Context) {
-            if (disableBootCacheSyncForTest) return
+            preloadBootThemeInternal(context, ignoreDisableFlag = false)
+        }
+
+        internal fun preloadBootThemeForTest(context: Context) {
+            preloadBootThemeInternal(context, ignoreDisableFlag = true)
+        }
+
+        private fun preloadBootThemeInternal(
+            context: Context,
+            ignoreDisableFlag: Boolean,
+        ) {
+            if (!ignoreDisableFlag && disableBootCacheSyncForTest) return
             val prefs =
                 context.applicationContext
                     .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
@@ -989,7 +900,7 @@ class SettingsRepository(
             val appLock = prefs.getBoolean(BOOT_APP_LOCK_ENABLED_KEY, false)
             val screenProtection = prefs.getBoolean(BOOT_SCREEN_PROTECTION_KEY, false)
             synchronized(bootCacheLock) {
-                if (!disableBootCacheSyncForTest) {
+                if (ignoreDisableFlag || !disableBootCacheSyncForTest) {
                     if (cachedBootThemeMode == null) {
                         cachedBootThemeMode = theme
                     }
@@ -999,26 +910,6 @@ class SettingsRepository(
                     if (cachedBootScreenProtectionEnabled == null) {
                         cachedBootScreenProtectionEnabled = screenProtection
                     }
-                }
-            }
-        }
-
-        internal fun preloadBootThemeForTest(context: Context) {
-            val prefs =
-                context.applicationContext
-                    .getSharedPreferences(BOOT_PREFS_NAME, Context.MODE_PRIVATE)
-            val theme = prefs.getString(BOOT_THEME_KEY, DEFAULT_THEME_MODE) ?: DEFAULT_THEME_MODE
-            val appLock = prefs.getBoolean(BOOT_APP_LOCK_ENABLED_KEY, false)
-            val screenProtection = prefs.getBoolean(BOOT_SCREEN_PROTECTION_KEY, false)
-            synchronized(bootCacheLock) {
-                if (cachedBootThemeMode == null) {
-                    cachedBootThemeMode = theme
-                }
-                if (cachedBootAppLockEnabled == null) {
-                    cachedBootAppLockEnabled = appLock
-                }
-                if (cachedBootScreenProtectionEnabled == null) {
-                    cachedBootScreenProtectionEnabled = screenProtection
                 }
             }
         }

@@ -26,13 +26,10 @@ class VpnControllerExitNodeCacheTest {
 
     private fun createNotificationRecordingPlatform(events: CopyOnWriteArrayList<NotificationEvent>): FakePlatformBridge =
         FakePlatformBridge(
-            onStartVpnTun = { spec ->
-                events.add(NotificationEvent(true, listOf(spec.displayName), null))
-            },
-            onStartVpnTunWithMeta = { _, activeNetworkNames, activeExitNodeLabel ->
+            onStartVpnTun = { _, activeNetworkNames, activeExitNodeLabel, _, _ ->
                 events.add(NotificationEvent(true, activeNetworkNames, activeExitNodeLabel))
             },
-            onUpdateVpnNotification = { _, activeNetworkNames, activeExitNodeLabel ->
+            onUpdateVpnNotification = { _, activeNetworkNames, activeExitNodeLabel, _, _ ->
                 events.add(NotificationEvent(false, activeNetworkNames, activeExitNodeLabel))
             },
             stringFormatter = { resId, formatArgs ->

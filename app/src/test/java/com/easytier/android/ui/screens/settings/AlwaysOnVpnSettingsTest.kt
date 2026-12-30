@@ -21,25 +21,25 @@ class AlwaysOnVpnSettingsTest {
 
     @Test
     fun `resolveAlwaysOnVpnBadge maps live states accurately and never claims Off when unavailable`() {
-        val unsupported = resolveAlwaysOnVpnBadge(AlwaysOnVpnStatus.UnsupportedApi)
+        val unsupported = resolveAlwaysOnVpnUiState(AlwaysOnVpnStatus.UnsupportedApi).badge
         assertEquals(R.string.settings_permissions_status_manual_check, unsupported.labelRes)
         assertEquals(AlwaysOnBadgeTone.Neutral, unsupported.tone)
         assertNotEquals(R.string.settings_always_on_vpn_status_off, unsupported.labelRes)
 
-        val inactive = resolveAlwaysOnVpnBadge(AlwaysOnVpnStatus.ServiceInactive)
+        val inactive = resolveAlwaysOnVpnUiState(AlwaysOnVpnStatus.ServiceInactive).badge
         assertEquals(R.string.settings_always_on_vpn_status_vpn_stopped, inactive.labelRes)
         assertEquals(AlwaysOnBadgeTone.Neutral, inactive.tone)
         assertNotEquals(R.string.settings_always_on_vpn_status_off, inactive.labelRes)
 
-        val liveOff = resolveAlwaysOnVpnBadge(AlwaysOnVpnStatus.Live(isAlwaysOn = false, isLockdownEnabled = false))
+        val liveOff = resolveAlwaysOnVpnUiState(AlwaysOnVpnStatus.Live(isAlwaysOn = false, isLockdownEnabled = false)).badge
         assertEquals(R.string.settings_always_on_vpn_status_off, liveOff.labelRes)
         assertEquals(AlwaysOnBadgeTone.Neutral, liveOff.tone)
 
-        val liveActive = resolveAlwaysOnVpnBadge(AlwaysOnVpnStatus.Live(isAlwaysOn = true, isLockdownEnabled = false))
+        val liveActive = resolveAlwaysOnVpnUiState(AlwaysOnVpnStatus.Live(isAlwaysOn = true, isLockdownEnabled = false)).badge
         assertEquals(R.string.settings_always_on_vpn_status_active, liveActive.labelRes)
         assertEquals(AlwaysOnBadgeTone.Active, liveActive.tone)
 
-        val liveLockdown = resolveAlwaysOnVpnBadge(AlwaysOnVpnStatus.Live(isAlwaysOn = true, isLockdownEnabled = true))
+        val liveLockdown = resolveAlwaysOnVpnUiState(AlwaysOnVpnStatus.Live(isAlwaysOn = true, isLockdownEnabled = true)).badge
         assertEquals(R.string.settings_always_on_vpn_status_lockdown, liveLockdown.labelRes)
         assertEquals(AlwaysOnBadgeTone.Active, liveLockdown.tone)
     }
@@ -89,10 +89,6 @@ class AlwaysOnVpnSettingsTest {
             assertEquals(
                 R.string.settings_always_on_vpn_subtitle_vpn_off,
                 alwaysOnVpnRowSubtitleRes(status = status, enableVpn = false),
-            )
-            assertEquals(
-                R.string.settings_always_on_vpn_status_vpn_off,
-                resolveAlwaysOnVpnBadge(status = status, enableVpn = false).labelRes,
             )
         }
     }

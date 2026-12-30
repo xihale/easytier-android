@@ -36,7 +36,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,7 +44,6 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicLong
@@ -316,10 +314,6 @@ internal fun resolveAutoTunnelTargetNetworks(
     }
     return allNetworks.filter { it.enabled }
 }
-
-/** 将全局 [AppSettings] 投影为去重后的 [AutoTunnelConfig] 流。 */
-internal fun Flow<AppSettings>.distinctAutoTunnelConfig(): Flow<AutoTunnelConfig> =
-    map { AutoTunnelConfig.fromAppSettings(it) }.distinctUntilChanged()
 
 /**
  * 自动隧道常驻监听前台服务（`specialUse`）。

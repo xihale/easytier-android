@@ -163,10 +163,8 @@ internal open class FakePlatformBridge(
     var onForegroundUpdate: ((String, Long?, String?) -> Unit)? = null,
     var onForegroundStop: (() -> Unit)? = null,
     var onPrepareVpn: (() -> Intent?)? = null,
-    var onStartVpnTun: ((TunSpec) -> Unit)? = null,
-    var onStartVpnTunWithMeta: ((TunSpec, List<String>, String?) -> Unit)? = null,
-    var onUpdateVpnNotification: ((String, List<String>, String?) -> Unit)? = null,
-    var onUpdateVpnNotificationFull: ((String, List<String>, String?, Long?, String?) -> Unit)? = null,
+    var onStartVpnTun: ((TunSpec, List<String>, String?, Long?, String?) -> Unit)? = null,
+    var onUpdateVpnNotification: ((String, List<String>, String?, Long?, String?) -> Unit)? = null,
     var onStopVpnTun: (() -> Unit)? = null,
     var onShowToast: ((String) -> Unit)? = null,
     var onPermissionAlert: ((String, String) -> Unit)? = null,
@@ -212,33 +210,22 @@ internal open class FakePlatformBridge(
 
     override fun prepareVpn(): Intent? = onPrepareVpn?.invoke()
 
-    override fun startVpnTun(spec: TunSpec) {
-        vpnStartTunCalls.incrementAndGet()
-        tunSpecs.add(spec)
-        onStartVpnTun?.invoke(spec)
-    }
-
     override fun startVpnTun(
         spec: TunSpec,
         activeNetworkNames: List<String>,
         activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
     ) {
-        val metaHook = onStartVpnTunWithMeta
-        if (metaHook != null) {
-            vpnStartTunCalls.incrementAndGet()
-            tunSpecs.add(spec)
-            metaHook(spec, activeNetworkNames, activeExitNodeLabel)
-        } else {
-            startVpnTun(spec)
-        }
-    }
-
-    override fun updateVpnNotification(
-        displayName: String,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String?,
-    ) {
-        onUpdateVpnNotification?.invoke(displayName, activeNetworkNames, activeExitNodeLabel)
+        vpnStartTunCalls.incrementAndGet()
+        tunSpecs.add(spec)
+        onStartVpnTun?.invoke(
+            spec,
+            activeNetworkNames,
+            activeExitNodeLabel,
+            sessionStartWallClockMs,
+            trafficSummary,
+        )
     }
 
     override fun updateVpnNotification(
@@ -248,18 +235,13 @@ internal open class FakePlatformBridge(
         sessionStartWallClockMs: Long?,
         trafficSummary: String?,
     ) {
-        val fullHook = onUpdateVpnNotificationFull
-        if (fullHook != null) {
-            fullHook(
-                displayName,
-                activeNetworkNames,
-                activeExitNodeLabel,
-                sessionStartWallClockMs,
-                trafficSummary,
-            )
-        } else {
-            updateVpnNotification(displayName, activeNetworkNames, activeExitNodeLabel)
-        }
+        onUpdateVpnNotification?.invoke(
+            displayName,
+            activeNetworkNames,
+            activeExitNodeLabel,
+            sessionStartWallClockMs,
+            trafficSummary,
+        )
     }
 
     override fun stopVpnTun() {
@@ -267,7 +249,10 @@ internal open class FakePlatformBridge(
         onStopVpnTun?.invoke()
     }
 
-    override fun startForegroundService(text: String) {
+    override fun startForegroundService(
+        text: String,
+        sessionStartWallClockMs: Long?,
+    ) {
         if (simulatedFgStartDelayMs > 0L) Thread.sleep(simulatedFgStartDelayMs)
         fgStartCalls.incrementAndGet()
         fgStartTexts.add(text)
@@ -466,32 +451,28 @@ internal open class FakeConnectivitySystemBridge(
 }
 
 internal open class FakeVpnServiceActions(
-    private val onStartVpn: ((Context, TunSpec) -> Unit)? = null,
-    private val onStartVpnWithMeta: ((Context, TunSpec, List<String>, String?) -> Unit)? = null,
-    private val onUpdateVpnNotification: ((Context, String, List<String>, String?) -> Unit)? = null,
+    private val onStartVpn: ((Context, TunSpec, List<String>, String?, Long?, String?) -> Unit)? = null,
+    private val onUpdateVpnNotification: ((Context, String, List<String>, String?, Long?, String?) -> Unit)? = null,
     private val onStopTun: ((Context) -> Unit)? = null,
-    private val onStartForeground: ((Context, String) -> Unit)? = null,
+    private val onStartForeground: ((Context, String, Long?) -> Unit)? = null,
     private val onStopForeground: ((Context) -> Unit)? = null,
 ) : VpnServiceActions {
     override fun startVpn(
         context: Context,
         spec: TunSpec,
-    ) {
-        onStartVpn?.invoke(context, spec)
-    }
-
-    override fun startVpn(
-        context: Context,
-        spec: TunSpec,
         activeNetworkNames: List<String>,
         activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
     ) {
-        val metaHook = onStartVpnWithMeta
-        if (metaHook != null) {
-            metaHook(context, spec, activeNetworkNames, activeExitNodeLabel)
-        } else {
-            startVpn(context, spec)
-        }
+        onStartVpn?.invoke(
+            context,
+            spec,
+            activeNetworkNames,
+            activeExitNodeLabel,
+            sessionStartWallClockMs,
+            trafficSummary,
+        )
     }
 
     override fun updateVpnNotification(
@@ -499,8 +480,17 @@ internal open class FakeVpnServiceActions(
         displayName: String,
         activeNetworkNames: List<String>,
         activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
     ) {
-        onUpdateVpnNotification?.invoke(context, displayName, activeNetworkNames, activeExitNodeLabel)
+        onUpdateVpnNotification?.invoke(
+            context,
+            displayName,
+            activeNetworkNames,
+            activeExitNodeLabel,
+            sessionStartWallClockMs,
+            trafficSummary,
+        )
     }
 
     override fun stopTun(context: Context) {
@@ -510,8 +500,9 @@ internal open class FakeVpnServiceActions(
     override fun startForeground(
         context: Context,
         text: String,
+        sessionStartWallClockMs: Long?,
     ) {
-        onStartForeground?.invoke(context, text)
+        onStartForeground?.invoke(context, text, sessionStartWallClockMs)
     }
 
     override fun stopForeground(context: Context) {

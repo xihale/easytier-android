@@ -198,7 +198,6 @@
     <string name="nat_easy_dec">对称易出</string>
 
     <!-- 状态页 -->
-    <string name="status_empty_error">实例出错</string>
     <string name="status_empty_offline">当前无网络连接</string>
     <string name="status_empty_offline_hint">请检查 Wi-Fi 或移动数据是否已开启</string>
     <string name="status_offline_banner">当前无网络连接，正在等待网络恢复…</string>

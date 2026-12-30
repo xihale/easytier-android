@@ -7,11 +7,14 @@ import androidx.compose.material3.LocalAbsoluteTonalElevation
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.WindowInfo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -21,6 +24,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
@@ -253,6 +257,101 @@ class DialogsAndTimePickerTest {
         composeRule.onNodeWithTag("app_time_picker_confirm").assertIsDisplayed()
         composeRule.onNodeWithTag("app_time_picker_cancel").assertIsDisplayed()
     }
+
+    @Test
+    fun `AppTimePickerDialog defaults to TimeInput when container height is below 560dp`() {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalWindowInfo provides testWindowInfo(height = 559.dp)) {
+                EasyTierTheme(darkTheme = false) {
+                    AppTimePickerDialog(
+                        initialHour = 22,
+                        initialMinute = 30,
+                        onConfirm = { _, _ -> },
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_time_picker_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_time_picker_clock").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w800dp-h480dp")
+    fun `AppTimePickerDialog defaults to TimeInput on compact Robolectric window height`() {
+        composeRule.setContent {
+            EasyTierTheme(darkTheme = false) {
+                AppTimePickerDialog(
+                    initialHour = 22,
+                    initialMinute = 30,
+                    onConfirm = { _, _ -> },
+                    onDismiss = {},
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_time_picker_input").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_time_picker_clock").assertDoesNotExist()
+    }
+
+    @Test
+    fun `AppTimePickerDialog defaults to TimePicker at 560dp boundary and above`() {
+        var windowHeight by mutableStateOf(560.dp)
+
+        composeRule.setContent {
+            CompositionLocalProvider(LocalWindowInfo provides testWindowInfo(height = windowHeight)) {
+                EasyTierTheme(darkTheme = false) {
+                    AppTimePickerDialog(
+                        initialHour = 22,
+                        initialMinute = 30,
+                        onConfirm = { _, _ -> },
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_time_picker_clock").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_time_picker_input").assertDoesNotExist()
+
+        windowHeight = 915.dp
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_time_picker_clock").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_time_picker_input").assertDoesNotExist()
+    }
+
+    @Test
+    fun `AppTimePickerDialog defaults to TimePicker when container height is unmeasured 0dp`() {
+        composeRule.setContent {
+            CompositionLocalProvider(LocalWindowInfo provides testWindowInfo(height = 0.dp)) {
+                EasyTierTheme(darkTheme = false) {
+                    AppTimePickerDialog(
+                        initialHour = 22,
+                        initialMinute = 30,
+                        onConfirm = { _, _ -> },
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("app_time_picker_clock").assertIsDisplayed()
+        composeRule.onNodeWithTag("app_time_picker_input").assertDoesNotExist()
+    }
+
+    private fun testWindowInfo(
+        width: Dp = 411.dp,
+        height: Dp,
+    ): WindowInfo =
+        object : WindowInfo {
+            override val isWindowFocused: Boolean = true
+            override val containerDpSize: DpSize = DpSize(width, height)
+        }
 
     @Test
     fun `SleepSettingsContent opens Compose AppTimePickerDialog and validates same-time window`() {
