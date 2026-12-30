@@ -7,7 +7,7 @@
 
 ## Code Style & Local Setup
 
-- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, localization verification, `patches/` filename/prefix checks, workflow action-pin checks, `fetch-jni` tests, commit-message script tests, release-tag script tests, JNI tag immutability script tests, code-change detection script tests, Gradle cache script tests, patch-verification script tests, GitHub environments audit script tests, and optional local `shellcheck`/`actionlint` linting when installed, and `.githooks/commit-msg` for Conventional Commits validation).
+- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, app version verification (`:app:verifyAppVersion`), localization verification, `patches/` filename/prefix checks, workflow action-pin checks, `fetch-jni` tests, commit-message script tests, release-tag script tests, JNI tag immutability script tests, code-change detection script tests, Gradle cache script tests, patch-verification script tests, JNI symbol verification script tests, JNI lockfile PR script tests, GitHub environments audit script tests, and optional local `shellcheck`/`actionlint` linting when installed, and `.githooks/commit-msg` for Conventional Commits validation).
 - Format Kotlin and Gradle Kotlin DSL files: `./gradlew spotlessApply`
 
 ## CI Verification
@@ -22,6 +22,7 @@
   - Gradle cache write-gating regression tests: `bash .github/scripts/test_should_write_gradle_cache.sh`
   - Gradle cache pruning regression tests: `bash .github/scripts/test_prune_gradle_caches.sh`
   - Patch verification regression tests: `bash .github/scripts/test_verify_patches.sh`
+  - JNI symbol verification regression tests: `bash .github/scripts/test_verify_jni_symbols.sh`
   - JNI lockfile PR script regression tests: `bash .github/scripts/test_update_jni_lockfile_pr.sh`
   - GitHub environments drift-audit regression tests: `bash .github/scripts/test_check_github_environments.sh`
   - Workflow action SHA pin verification: `bash .github/scripts/check_action_pins.sh`
@@ -37,12 +38,36 @@
   - Release R8 and vital lint verification: `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease`
 - Note: `.github/workflows/ci.yml` runs on every `pull_request` and `push` targeting `main` (without top-level `paths-ignore`) so the required `build` status check on `main` always reports on docs-only pull requests as well as code changes:
   - `changes` runs `.github/scripts/detect_code_changes.sh` and outputs `code_changed=false` only when every changed path matches `**/*.md`, `docs/**`, or top-level `LICENSE*` (defaulting fail-safe to `code_changed=true` when a base commit is missing, zero, unreachable, or non-ancestor).
-  - `checks` always runs the lightweight shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`, `test_check_release_tag.sh`, `test_check_jni_tag_immutable.sh`, `test_detect_code_changes.sh`, `test_should_write_gradle_cache.sh`, `test_prune_gradle_caches.sh`, `test_verify_patches.sh`, `test_update_jni_lockfile_pr.sh`, `test_check_github_environments.sh`), workflow action SHA pin check (`check_action_pins.sh`), `shellcheck` on `.github/` and `.githooks/` shell scripts, `actionlint` on `.github/workflows/`, and commit-message range check (`check_commit_messages.sh`), and conditionally runs `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, and `./gradlew :app:verifyLocalization` only when `code_changed == 'true'`.
+  - `checks` always runs the lightweight shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`, `test_check_release_tag.sh`, `test_check_jni_tag_immutable.sh`, `test_detect_code_changes.sh`, `test_should_write_gradle_cache.sh`, `test_prune_gradle_caches.sh`, `test_verify_patches.sh`, `test_verify_jni_symbols.sh`, `test_update_jni_lockfile_pr.sh`, `test_check_github_environments.sh`), workflow action SHA pin check (`check_action_pins.sh`), `shellcheck` on `.github/` and `.githooks/` shell scripts, `actionlint` on `.github/workflows/`, and commit-message range check (`check_commit_messages.sh`), and conditionally runs `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, and `./gradlew :app:verifyLocalization` only when `code_changed == 'true'`.
   - `unit-tests` runs `./gradlew :app:testDebugUnitTest` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML test reports as `unit-test-reports`.
   - `lint-debug` runs `./gradlew :app:lintDebug` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML lint reports as `lint-debug-reports`.
   - `release-check` runs `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML lint reports as `lint-release-reports`.
   - `debug-apk` runs when `code_changed == 'true'`, fetches the pinned JNI library via `.github/actions/fetch-jni` with `allow-patch-drift: 'true'` (logging a `::warning::` annotation with both lockfile and current `patches_sha256` digests whenever `patches/` drifts while still verifying pinned tags, SHA-256 checksums, and exported JNI symbols), runs `./gradlew :app:assembleDebug`, and uploads `easytier-android-debug`.
   - `build` is the final aggregator job (and required status check on `main`): it always requires `changes` and `checks` to equal `success`, requires all four Gradle jobs to equal `success` when `code_changed == 'true'`, and accepts `skipped` or `success` for those four jobs only when `code_changed == 'false'`.
+- Main branch ruleset (`.github/rulesets/main-branch-protection.json`):
+  - Defines the versioned GitHub Repository Ruleset for `~DEFAULT_BRANCH` (`main`) in `xihale/easytier-android`: requires pull requests before merging, blocks branch deletion and non-fast-forward force pushes, requires the GitHub Actions `build` status check (`integration_id: 15368`), and keeps `bypass_actors: []` so repository administrators cannot accidentally merge red or pending pull requests.
+  - Do not require individual conditional jobs (`unit-tests`, `lint-debug`, `release-check`, `debug-apk`) directly because they are skipped on docs-only pull requests; keep `.github/workflows/ci.yml` without top-level `paths-ignore` so `build` always reports.
+  - Rollout sequencing: coordinate initial activation with the `AutoTunnelServiceBroadcastTest` flakiness fix so the required `build` check does not block valid pull requests.
+  - Create the ruleset via GitHub REST API (or update an existing ruleset by replacing `POST` with `PUT` and appending `/<RULESET_ID>`):
+    ```bash
+    gh api --method POST \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      repos/xihale/easytier-android/rulesets \
+      --input .github/rulesets/main-branch-protection.json
+    ```
+    ```bash
+    gh api --method PUT \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      "repos/xihale/easytier-android/rulesets/${RULESET_ID}" \
+      --input .github/rulesets/main-branch-protection.json
+    ```
+  - Read-only verification (list active rulesets and inspect the full rule configuration to compare against `.github/rulesets/main-branch-protection.json`):
+    ```bash
+    gh api repos/xihale/easytier-android/rulesets
+    gh api "repos/xihale/easytier-android/rulesets/${RULESET_ID}"
+    ```
 - Upstream patch validation (when modifying `patches/`):
   - Every `patches/*.patch` file must use a unique four-digit numeric prefix matching `^[0-9]{4}-.*\.patch$` (e.g. `0001-description.patch`); duplicate prefixes or non-matching filenames fail validation.
   - Run a fast local filename and prefix check without an upstream checkout (also run automatically by `.githooks/pre-commit` whenever changes under `patches/` are staged):
@@ -57,7 +82,7 @@
     ```
   - `.github/workflows/patch-check.yml` runs this check automatically on `pull_request` and `push` to `main` whenever `patches/**`, `.github/scripts/verify-patches.sh`, or `.github/workflows/patch-check.yml` changes.
   - JNI binary lockfile & drift gate (`.github/actions/fetch-jni/jni-lock.json`):
-    - `.github/actions/fetch-jni` defaults to `allow-patch-drift: 'false'` and verifies `patches_sha256` (computed by `bash .github/scripts/compute-patches-sha256.sh patches` over `patches/UPSTREAM_REF` and sorted `patches/*.patch`), pinned `jni-*` tags, SHA-256 digests, and required JNI symbol exports (`Java_com_easytier_jni_EasyTierJNI_refreshStunInfo`).
+    - `.github/actions/fetch-jni` defaults to `allow-patch-drift: 'false'` and verifies `patches_sha256` (computed by `bash .github/scripts/compute-patches-sha256.sh patches` over `patches/UPSTREAM_REF` and sorted `patches/*.patch`), pinned `jni-*` tags, SHA-256 digests, and all 12 required `EasyTierJNI` JNI symbol exports by default.
     - `.github/workflows/ci.yml` (`debug-apk`) passes `allow-patch-drift: 'true'` so PRs modifying `patches/` and unrelated PRs remain unblocked during patch drift; `.github/actions/fetch-jni` still computes `patches_sha256` and emits a `::warning::` annotation naming both the lockfile and current digests whenever they differ, while continuing to enforce pinned tags, SHA-256 checksums, and exported JNI symbols.
     - `.github/workflows/release.yml` strictly enforces `allow-patch-drift: 'false'` so production releases fail closed before decoding signing secrets if `patches/` does not match `.github/actions/fetch-jni/jni-lock.json`.
     - `.github/workflows/jni-build.yml` triggers automatically on `push` to `main` touching `patches/**` (as well as manual `workflow_dispatch`), generates collision-free `jni-YYYYMMDD-<upstream_sha>-<patches_sha8>` tags when `version` is omitted, and after `jni-release` approval publishes the `jni-*` release and runs `update-lockfile` (`.github/scripts/update_jni_lockfile_pr.sh`) to open or update a Conventional Commit pull request updating `.github/actions/fetch-jni/jni-lock.json`.
