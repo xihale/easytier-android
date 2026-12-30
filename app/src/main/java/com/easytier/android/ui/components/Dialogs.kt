@@ -40,7 +40,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -320,7 +320,8 @@ fun AppTimePickerDialog(
     initialShowKeyboardInput: Boolean? = null,
 ) {
     val isTelevision = rememberIsTelevisionDevice()
-    val isCompactHeight = LocalConfiguration.current.screenHeightDp < 560
+    val windowHeight = LocalWindowInfo.current.containerDpSize.height
+    val isCompactHeight = windowHeight > 0.dp && windowHeight < 560.dp
     val defaultKeyboardInput = initialShowKeyboardInput ?: (isTelevision || isCompactHeight)
     var showKeyboardInput by remember(defaultKeyboardInput) { mutableStateOf(defaultKeyboardInput) }
     val state =
