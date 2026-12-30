@@ -113,3 +113,58 @@ fun launchOpenDocumentSafely(
         false
     }
 }
+
+/**
+ * 构建与 [androidx.activity.result.contract.ActivityResultContracts.CreateDocument] 一致的文档创建 Intent。
+ */
+internal fun createDocumentIntent(
+    mimeType: String,
+    suggestedFileName: String,
+): Intent =
+    Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+        addCategory(Intent.CATEGORY_OPENABLE)
+        type = mimeType
+        putExtra(Intent.EXTRA_TITLE, suggestedFileName)
+    }
+
+/**
+ * 检测系统是否存在可处理 [Intent.ACTION_CREATE_DOCUMENT] 的文档保存选择器（Android TV 常见缺失）。
+ */
+fun canHandleCreateDocument(
+    context: Context,
+    mimeType: String,
+    suggestedFileName: String = "",
+): Boolean =
+    runCatching {
+        createDocumentIntent(mimeType, suggestedFileName).resolveActivity(context.packageManager) != null
+    }.getOrDefault(false)
+
+/**
+ * 安全启动系统文档创建选择器：若无可用文件选择器或拉起失败（如 Android TV 缺少 SAF），
+ * 不崩溃并回调 [onUnavailable] 提示用户改用其他导出方式。
+ */
+fun launchCreateDocumentSafely(
+    context: Context,
+    launcher: ActivityResultLauncher<String>,
+    mimeType: String,
+    suggestedFileName: String,
+    onUnavailable: () -> Unit,
+): Boolean {
+    if (!canHandleCreateDocument(context, mimeType, suggestedFileName)) {
+        onUnavailable()
+        return false
+    }
+    return try {
+        launcher.launch(suggestedFileName)
+        true
+    } catch (_: ActivityNotFoundException) {
+        onUnavailable()
+        false
+    } catch (_: SecurityException) {
+        onUnavailable()
+        false
+    } catch (_: IllegalStateException) {
+        onUnavailable()
+        false
+    }
+}

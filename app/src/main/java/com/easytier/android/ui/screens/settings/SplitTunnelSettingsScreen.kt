@@ -429,18 +429,72 @@ internal fun SplitTunnelPicker(
             filteredApps.isNotEmpty() && filteredApps.all { it.packageName in selectedApps }
         }
 
+    fun formatBulkSnackbarMessage(baseMessage: String): String =
+        if (vpnEnabled && isVpnServiceRunning) {
+            resources.getString(R.string.split_tunnel_bulk_live_rebuild_format, baseMessage)
+        } else {
+            baseMessage
+        }
+
+    suspend fun showBulkActionSnackbar(
+        baseMessage: String,
+        onUndo: (() -> Unit)? = null,
+    ) {
+        snackbarHostState.currentSnackbarData?.dismiss()
+        val result =
+            snackbarHostState.showSnackbar(
+                message = formatBulkSnackbarMessage(baseMessage),
+                actionLabel =
+                    if (onUndo != null) {
+                        resources.getString(R.string.common_undo)
+                    } else {
+                        null
+                    },
+                duration = SnackbarDuration.Long,
+            )
+        if (result == SnackbarResult.ActionPerformed) {
+            onUndo?.invoke()
+        }
+    }
+
     fun handleToggleAllVisible() {
         val replaceApps = onReplaceApps ?: return
         if (filteredApps.isEmpty()) return
+        val previousApps = selectedApps
         val visiblePackages = filteredApps.mapTo(HashSet(filteredApps.size)) { it.packageName }
+        val deselecting = allVisibleSelected
         val nextApps =
-            if (allVisibleSelected) {
+            if (deselecting) {
                 selectedApps - visiblePackages
             } else {
                 selectedApps + visiblePackages
             }
+        val affectedCount =
+            if (deselecting) {
+                (previousApps - nextApps).size
+            } else {
+                (nextApps - previousApps).size
+            }
         replaceApps(nextApps)
-        maybeNotifyLiveRebuild()
+        val message =
+            resources.getQuantityString(
+                if (deselecting) {
+                    R.plurals.split_tunnel_deselected_visible_snackbar
+                } else {
+                    R.plurals.split_tunnel_selected_visible_snackbar
+                },
+                affectedCount,
+                affectedCount,
+            )
+        scope.launch {
+            showBulkActionSnackbar(
+                baseMessage = message,
+                onUndo = {
+                    sortPriorityPackages = previousApps
+                    replaceApps(previousApps)
+                },
+            )
+        }
     }
 
     fun handleCopyPackages() {
@@ -473,7 +527,7 @@ internal fun SplitTunnelPicker(
                     ""
                 }
             val parsed = parseSplitTunnelPackages(clipText)
-            if (parsed.isEmpty()) {
+            if (parsed.valid.isEmpty()) {
                 snackbarHostState.currentSnackbarData?.dismiss()
                 snackbarHostState.showSnackbar(
                     message = resources.getString(R.string.split_tunnel_paste_empty_snackbar),
@@ -483,7 +537,7 @@ internal fun SplitTunnelPicker(
             }
             val matchResult =
                 matchInstalledPackages(
-                    parsedPackages = parsed,
+                    parsedPackages = parsed.valid,
                     installedApps = currentInstalled,
                     selfPackageName = context.packageName,
                 )
@@ -499,13 +553,14 @@ internal fun SplitTunnelPicker(
             sortPriorityPackages = matchResult.matched
             replaceApps(matchResult.matched)
             val matchedCount = matchResult.matched.size
+            val totalSkipped = matchResult.skippedCount + parsed.invalidCount
             val message =
-                if (matchResult.skippedCount > 0) {
+                if (totalSkipped > 0) {
                     resources.getQuantityString(
                         R.plurals.split_tunnel_pasted_with_skipped_snackbar,
                         matchedCount,
                         matchedCount,
-                        matchResult.skippedCount,
+                        totalSkipped,
                     )
                 } else {
                     resources.getQuantityString(
@@ -514,38 +569,47 @@ internal fun SplitTunnelPicker(
                         matchedCount,
                     )
                 }
-            snackbarHostState.currentSnackbarData?.dismiss()
-            val result =
-                snackbarHostState.showSnackbar(
-                    message = message,
-                    actionLabel = resources.getString(R.string.common_undo),
-                    duration = SnackbarDuration.Long,
-                )
-            if (result == SnackbarResult.ActionPerformed) {
-                sortPriorityPackages = previousApps
-                replaceApps(previousApps)
-            }
+            showBulkActionSnackbar(
+                baseMessage = message,
+                onUndo = {
+                    sortPriorityPackages = previousApps
+                    replaceApps(previousApps)
+                },
+            )
         }
     }
 
     fun handleApplyCopySource(source: SplitTunnelCopySource) {
         val replaceApps = onReplaceApps ?: return
+        val previousMode = mode
         val previousApps = selectedApps
-        val nextApps = source.apps - context.packageName
+        val currentInstalled = installedApps
+        val nextApps =
+            if (currentInstalled != null) {
+                matchInstalledPackages(
+                    parsedPackages = source.apps,
+                    installedApps = currentInstalled,
+                    selfPackageName = context.packageName,
+                ).matched
+            } else {
+                source.apps - context.packageName
+            }
+        if (source.mode != previousMode) {
+            onSelectMode(source.mode)
+        }
         sortPriorityPackages = nextApps
         replaceApps(nextApps)
         scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            val result =
-                snackbarHostState.showSnackbar(
-                    message = resources.getString(R.string.split_tunnel_copied_from_network_snackbar, source.title),
-                    actionLabel = resources.getString(R.string.common_undo),
-                    duration = SnackbarDuration.Long,
-                )
-            if (result == SnackbarResult.ActionPerformed) {
-                sortPriorityPackages = previousApps
-                replaceApps(previousApps)
-            }
+            showBulkActionSnackbar(
+                baseMessage = resources.getString(R.string.split_tunnel_copied_from_network_snackbar, source.title),
+                onUndo = {
+                    if (source.mode != previousMode) {
+                        onSelectMode(previousMode)
+                    }
+                    sortPriorityPackages = previousApps
+                    replaceApps(previousApps)
+                },
+            )
         }
     }
 
@@ -553,21 +617,10 @@ internal fun SplitTunnelPicker(
         val previousApps = selectedApps
         onClearApps()
         scope.launch {
-            snackbarHostState.currentSnackbarData?.dismiss()
-            val result =
-                snackbarHostState.showSnackbar(
-                    message = resources.getString(R.string.split_tunnel_cleared_snackbar),
-                    actionLabel =
-                        if (onRestoreApps != null) {
-                            resources.getString(R.string.common_undo)
-                        } else {
-                            null
-                        },
-                    duration = SnackbarDuration.Long,
-                )
-            if (result == SnackbarResult.ActionPerformed && onRestoreApps != null) {
-                onRestoreApps(previousApps)
-            }
+            showBulkActionSnackbar(
+                baseMessage = resources.getString(R.string.split_tunnel_cleared_snackbar),
+                onUndo = onRestoreApps?.let { restore -> { restore(previousApps) } },
+            )
         }
     }
 

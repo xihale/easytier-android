@@ -79,7 +79,9 @@ import com.easytier.android.R
 import com.easytier.android.core.toml.TomlImporter
 import com.easytier.android.core.toml.TomlQrCodec
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.runIgnoringExceptions
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -406,8 +408,9 @@ internal fun TomlQrScannerDialog(
             DialogProperties(
                 usePlatformDefaultWidth = false,
                 decorFitsSystemWindows = false,
-            ),
+            ).withGlobalSecurePolicy(),
     ) {
+        GlobalSecureWindowEffect()
         Box(
             modifier =
                 Modifier

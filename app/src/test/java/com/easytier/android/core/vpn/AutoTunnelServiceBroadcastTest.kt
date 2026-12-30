@@ -341,6 +341,60 @@ class AutoTunnelServiceBroadcastTest {
             }
         }
 
+    @Test
+    fun `foreground notification resolves to watching when zero global networks are enabled but valid target mapping exists`() =
+        runBlocking {
+            shadowOf(app).grantPermissions(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+            )
+            setLocationEnabled(true)
+            clearAllNetworks()
+            val mappedNet =
+                SavedNetwork(
+                    id = "mapped-only-net",
+                    enabled = false,
+                    config = NetworkConfig(networkName = "mapped-only"),
+                )
+            app.container.networksRepository.save(mappedNet)
+            val repo = app.container.settingsRepository
+            repo.setAutoTunnelMobileDataNetworkId(mappedNet.id)
+            withTimeout(5_000) {
+                repo.settings.first { it.autoTunnelMobileDataNetworkId == mappedNet.id }
+            }
+            withTimeout(5_000) {
+                app.container.networksRepository.networks
+                    .first { list -> list.any { it.id == mappedNet.id && !it.enabled } }
+            }
+
+            val controller = Robolectric.buildService(AutoTunnelService::class.java).create().startCommand(0, 1)
+            val service = controller.get()
+            val shadowService = shadowOf(service)
+            val expectedText = app.getString(R.string.auto_tunnel_notification_watching)
+
+            try {
+                awaitCondition {
+                    shadowOf(app.mainLooper).idle()
+                    shadowService.lastForegroundNotification
+                        ?.extras
+                        ?.getCharSequence(Notification.EXTRA_TEXT)
+                        ?.toString() == expectedText
+                }
+                val actualText =
+                    shadowService.lastForegroundNotification
+                        ?.extras
+                        ?.getCharSequence(Notification.EXTRA_TEXT)
+                        ?.toString()
+                assertEquals(expectedText, actualText)
+            } finally {
+                repo.setAutoTunnelMobileDataNetworkId(null)
+                withTimeout(5_000) {
+                    repo.settings.first { it.autoTunnelMobileDataNetworkId == null }
+                }
+                controller.destroy()
+            }
+        }
+
     private suspend fun awaitCondition(
         timeoutMs: Long = 5_000L,
         condition: () -> Boolean,

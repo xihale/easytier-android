@@ -173,9 +173,11 @@ import com.easytier.android.ui.screens.toml.localConfigImportErrorMessage
 import com.easytier.android.ui.screens.toml.suggestUniqueNetworkName
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
+import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.hasCameraHardware
 import com.easytier.android.util.launchOpenDocumentSafely
 import com.easytier.android.util.rememberIsTelevisionDevice
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1144,10 +1146,12 @@ internal fun DeleteNetworkConfirmDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties().withGlobalSecurePolicy(),
         shape = MaterialTheme.shapes.large,
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         title = {
+            GlobalSecureWindowEffect()
             Text(
                 text = stringResource(R.string.networks_delete_title),
                 style = MaterialTheme.typography.titleMedium,
@@ -1205,7 +1209,7 @@ internal fun BulkDeleteNetworksConfirmDialog(
     val hasActive = activeCount > 0
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
         modifier =
             Modifier
                 .padding(horizontal = 24.dp)
@@ -1215,6 +1219,7 @@ internal fun BulkDeleteNetworksConfirmDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         title = {
+            GlobalSecureWindowEffect()
             Text(
                 text = stringResource(R.string.networks_delete_bulk_title),
                 style = MaterialTheme.typography.titleMedium,
@@ -1693,8 +1698,13 @@ internal fun NetworksScreenContent(
                                 key = { _, network -> network.id },
                                 contentType = { _, _ -> "network_row" },
                             ) { index, network ->
-                                val isFirst = index == 0
-                                val isLast = index == renderNetworks.lastIndex
+                                val isFirstInGroup =
+                                    index == 0 || renderNetworks[index - 1].isPinned != network.isPinned
+                                val isLastInGroup =
+                                    index == renderNetworks.lastIndex ||
+                                        renderNetworks[index + 1].isPinned != network.isPinned
+                                val isUnpinnedGroupStart =
+                                    index > 0 && renderNetworks[index - 1].isPinned && !network.isPinned
                                 val isSelected = isSelectionMode && network.id in selectedIds
                                 val isDragging = draggingNetworkId == network.id
                                 val rowSurfaceColor =
@@ -1744,7 +1754,7 @@ internal fun NetworksScreenContent(
                                         { currentOnToggleSelection(network.id) }
                                     }
                                 val dragHandleModifier =
-                                    if (isReorderMode) {
+                                    if (isReorderMode && !isTelevision) {
                                         Modifier.pointerInput(network.id) {
                                             detectDragGestures(
                                                 onDragStart = {
@@ -1754,15 +1764,23 @@ internal fun NetworksScreenContent(
                                                 },
                                                 onDrag = { change, dragAmount ->
                                                     change.consume()
-                                                    dragOffsetY += dragAmount.y
                                                     val list = currentNetworksState.value
                                                     val fromIndex = list.indexOfFirst { it.id == network.id }
                                                     if (fromIndex == -1) return@detectDragGestures
 
-                                                    if (
-                                                        fromIndex < list.lastIndex &&
+                                                    val canMoveDown =
                                                         canSwapNetworkOrder(list, fromIndex, fromIndex + 1)
-                                                    ) {
+                                                    val canMoveUp =
+                                                        canSwapNetworkOrder(list, fromIndex, fromIndex - 1)
+                                                    var nextOffsetY = dragOffsetY + dragAmount.y
+                                                    if (nextOffsetY > 0f && !canMoveDown) {
+                                                        nextOffsetY = 0f
+                                                    } else if (nextOffsetY < 0f && !canMoveUp) {
+                                                        nextOffsetY = 0f
+                                                    }
+                                                    dragOffsetY = nextOffsetY
+
+                                                    if (canMoveDown) {
                                                         val nextItem = list[fromIndex + 1]
                                                         val nextHeight = rowHeights[nextItem.id] ?: defaultRowHeightPx
                                                         if (dragOffsetY > nextHeight * 0.5f) {
@@ -1770,16 +1788,21 @@ internal fun NetworksScreenContent(
                                                             updated[fromIndex] = nextItem
                                                             updated[fromIndex + 1] = list[fromIndex]
                                                             localNetworks = updated
-                                                            dragOffsetY -= nextHeight
+                                                            var postSwapOffsetY = dragOffsetY - nextHeight
+                                                            val newIndex = fromIndex + 1
+                                                            if (
+                                                                postSwapOffsetY > 0f &&
+                                                                !canSwapNetworkOrder(updated, newIndex, newIndex + 1)
+                                                            ) {
+                                                                postSwapOffsetY = 0f
+                                                            }
+                                                            dragOffsetY = postSwapOffsetY
                                                             haptics.toggle(true)
                                                             return@detectDragGestures
                                                         }
                                                     }
 
-                                                    if (
-                                                        fromIndex > 0 &&
-                                                        canSwapNetworkOrder(list, fromIndex, fromIndex - 1)
-                                                    ) {
+                                                    if (canMoveUp) {
                                                         val prevItem = list[fromIndex - 1]
                                                         val prevHeight = rowHeights[prevItem.id] ?: defaultRowHeightPx
                                                         if (dragOffsetY < -prevHeight * 0.5f) {
@@ -1787,7 +1810,15 @@ internal fun NetworksScreenContent(
                                                             updated[fromIndex] = prevItem
                                                             updated[fromIndex - 1] = list[fromIndex]
                                                             localNetworks = updated
-                                                            dragOffsetY += prevHeight
+                                                            var postSwapOffsetY = dragOffsetY + prevHeight
+                                                            val newIndex = fromIndex - 1
+                                                            if (
+                                                                postSwapOffsetY < 0f &&
+                                                                !canSwapNetworkOrder(updated, newIndex, newIndex - 1)
+                                                            ) {
+                                                                postSwapOffsetY = 0f
+                                                            }
+                                                            dragOffsetY = postSwapOffsetY
                                                             haptics.toggle(true)
                                                         }
                                                     }
@@ -1850,12 +1881,18 @@ internal fun NetworksScreenContent(
                                         null
                                     }
                                 GroupedListItemSurface(
-                                    isFirst = isFirst,
-                                    isLast = isLast,
+                                    isFirst = isFirstInGroup,
+                                    isLast = isLastInGroup,
                                     modifier =
                                         Modifier
                                             .zIndex(if (isDragging) 1f else 0f)
-                                            .onSizeChanged { rowHeights[network.id] = it.height }
+                                            .then(
+                                                if (isUnpinnedGroupStart) {
+                                                    Modifier.padding(top = 12.dp)
+                                                } else {
+                                                    Modifier
+                                                },
+                                            ).onSizeChanged { rowHeights[network.id] = it.height }
                                             .graphicsLayer {
                                                 translationY = if (isDragging) dragOffsetY else 0f
                                                 scaleX = if (isDragging) 1.015f else 1f
@@ -1879,7 +1916,7 @@ internal fun NetworksScreenContent(
                                         rowBackgroundColor = rowSurfaceColor,
                                         onLongPress = onLongPress,
                                         onToggleSelection = onSelectToggle,
-                                        showDragHandle = isReorderMode,
+                                        showDragHandle = isReorderMode && !isTelevision,
                                         isDragging = isDragging,
                                         isAnyDragging = isAnyDragging,
                                         dragHandleModifier = dragHandleModifier,
@@ -2906,6 +2943,40 @@ internal fun NetworkRow(
                                     onTogglePinned(!network.isPinned)
                                 },
                             )
+                            if (onMoveUp != null) {
+                                DropdownMenuItem(
+                                    modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(8.dp)),
+                                    text = { Text(moveUpAction) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = AppIcons.ArrowUpward,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onMoveUp()
+                                    },
+                                )
+                            }
+                            if (onMoveDown != null) {
+                                DropdownMenuItem(
+                                    modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(8.dp)),
+                                    text = { Text(moveDownAction) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = AppIcons.ArrowDownward,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                    },
+                                    onClick = {
+                                        menuExpanded = false
+                                        onMoveDown()
+                                    },
+                                )
+                            }
                             DropdownMenuItem(
                                 modifier = Modifier.dpadFocusRing(shape = RoundedCornerShape(8.dp)),
                                 text = { Text(stringResource(R.string.common_edit)) },

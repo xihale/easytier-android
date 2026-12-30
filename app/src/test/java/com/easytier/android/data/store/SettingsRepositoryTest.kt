@@ -587,7 +587,28 @@ class SettingsRepositoryTest {
                 assertTrue("Office_5G" in afterTrust.trustedWifiSsids)
                 assertTrue(afterTrust.wifiSsidNetworkMappings.isEmpty())
 
-                // Re-mapping and removing works cleanly, and clearing transport targets restores null.
+                // Re-mapping and removing works cleanly, and wildcard trusted rules stay intact while exact matches are removed.
+                repo.addTrustedWifiSsid("Office-*")
+                repo.addTrustedWifiSsid("Office-Guest")
+                withTimeout(15_000) {
+                    repo.settings.first {
+                        "Office-*" in it.trustedWifiSsids &&
+                            "Office-Guest" in it.trustedWifiSsids
+                    }
+                }
+                repo.setWifiSsidNetworkMapping("Office-Guest", "net-work")
+                val afterWildcardMap =
+                    withTimeout(15_000) {
+                        repo.settings.first {
+                            it.wifiSsidNetworkMappings["Office-Guest"] == "net-work" &&
+                                "Office-Guest" !in it.trustedWifiSsids
+                        }
+                    }
+                assertTrue("Office-*" in afterWildcardMap.trustedWifiSsids)
+                assertFalse("Office-Guest" in afterWildcardMap.trustedWifiSsids)
+                repo.removeWifiSsidNetworkMapping("Office-Guest")
+                repo.removeTrustedWifiSsid("Office-*")
+
                 repo.setWifiSsidNetworkMapping("Lab_WiFi", "net-lab")
                 withTimeout(15_000) { repo.settings.first { it.wifiSsidNetworkMappings["Lab_WiFi"] == "net-lab" } }
                 repo.removeWifiSsidNetworkMapping("Lab_WiFi")
@@ -599,7 +620,10 @@ class SettingsRepositoryTest {
                 repo.setAutoTunnelMobileDataNetworkId(null)
                 repo.setAutoTunnelEthernetNetworkId(null)
                 repo.removeTrustedWifiSsid("Office_5G")
+                repo.removeTrustedWifiSsid("Office-*")
+                repo.removeTrustedWifiSsid("Office-Guest")
                 repo.removeWifiSsidNetworkMapping("Office_5G")
+                repo.removeWifiSsidNetworkMapping("Office-Guest")
                 repo.removeWifiSsidNetworkMapping("Lab_WiFi")
                 withTimeout(15_000) {
                     repo.settings.first {

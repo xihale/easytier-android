@@ -538,18 +538,29 @@
     <string name="settings_always_on_vpn_subtitle_off">已关闭 · 可在 Android VPN 设置中开启</string>
     <string name="settings_always_on_vpn_subtitle_inactive">启动 VPN 后查看实时状态</string>
     <string name="settings_always_on_vpn_subtitle_unsupported">在 Android 系统 VPN 设置中配置</string>
+    <string name="settings_always_on_vpn_subtitle_vpn_off">未生效（VPN 模式已关闭）</string>
     <string name="settings_always_on_vpn_sheet_desc">让 EasyTier 在设备重启后自动保持连接，并可选择阻止不经过 VPN 的网络流量。</string>
     <string name="settings_always_on_vpn_lockdown_label">阻止无 VPN 的连接</string>
     <string name="settings_always_on_vpn_status_active">已开启</string>
     <string name="settings_always_on_vpn_status_off">已关闭</string>
     <string name="settings_always_on_vpn_status_vpn_stopped">VPN 未运行</string>
+    <string name="settings_always_on_vpn_status_vpn_off">VPN 模式已关闭</string>
     <string name="settings_always_on_vpn_status_lockdown">已开启 · 锁死</string>
     <string name="settings_always_on_vpn_fallback_inactive">连接 EasyTier VPN 后即可读取系统实时状态，或直接前往系统 VPN 设置确认。</string>
     <string name="settings_always_on_vpn_fallback_unsupported">Android 9 及更低版本不向应用公开「始终开启 VPN」实时状态，您仍可在系统 VPN 设置中手动配置。</string>
+    <string name="settings_always_on_vpn_fallback_vpn_off">当前为仅引擎模式，Android「始终开启 VPN」仅在开启 VPN 模式后生效。如需检查或关闭此前在系统中配置过的选项，仍可打开系统 VPN 设置。</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_title">请勿开启「阻止无 VPN 的连接」</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_active_title">检测到断网冲突风险</string>
+    <string name="settings_always_on_vpn_lockdown_warning_auto_tunnel">当前已开启「自动隧道」。若同时开启系统的「阻止无 VPN 的连接」，当自动隧道按规则停止 VPN 时，整机网络将被系统阻断。</string>
+    <string name="settings_always_on_vpn_lockdown_warning_idle_sleep">当前已开启「息屏无流量休眠」。若同时开启系统的「阻止无 VPN 的连接」，当休眠停止 VPN 隧道时，整机网络将被系统阻断。</string>
+    <string name="settings_always_on_vpn_lockdown_warning_both">当前已开启「自动隧道」与「息屏无流量休眠」。若同时开启系统的「阻止无 VPN 的连接」，任一功能停止 VPN 隧道时都会导致整机断网。</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_auto_tunnel">系统已开启「阻止无 VPN 的连接」，且「自动隧道」处于开启状态。一旦自动隧道停止 VPN，设备将完全断网。请关闭系统的「阻止无 VPN 的连接」或停用自动隧道。</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_idle_sleep">系统已开启「阻止无 VPN 的连接」，且「息屏无流量休眠」处于开启状态。一旦休眠停止 VPN，设备将完全断网。请关闭系统的「阻止无 VPN 的连接」或停用息屏无流量休眠。</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_both">系统已开启「阻止无 VPN 的连接」，且「自动隧道」与「息屏无流量休眠」均处于开启状态。任一功能停止 VPN 时设备都将完全断网。请关闭系统的「阻止无 VPN 的连接」或停用上述自动化功能。</string>
     <string name="settings_always_on_vpn_steps_title">如何在 Android 中配置</string>
     <string name="settings_always_on_vpn_step_1">点击下方的「打开 VPN 设置」</string>
     <string name="settings_always_on_vpn_step_2">点击 EasyTier 右侧的齿轮设置图标</string>
-    <string name="settings_always_on_vpn_step_3">开启「始终开启的 VPN」，按需开启「阻止无 VPN 的连接」</string>
+    <string name="settings_always_on_vpn_step_3">开启「始终开启的 VPN」；仅在未使用自动隧道或息屏无流量休眠时，再按需开启「阻止无 VPN 的连接」</string>
     <string name="settings_always_on_vpn_open_settings">打开 VPN 设置</string>
     <string name="settings_split_tunnel">分应用代理</string>
     <string name="settings_split_tunnel_summary_off">关闭</string>
@@ -564,6 +575,7 @@
     <string name="settings_split_tunnel_summary_vpn_off_with_rule">未生效（VPN 模式已关闭）· %1$s</string>
     <string name="split_tunnel_vpn_off_banner">VPN 模式已关闭。您仍可预先配置分应用代理规则，开启 VPN 模式后将自动生效。</string>
     <string name="split_tunnel_live_rebuild_notice">规则已保存，VPN 隧道将自动刷新生效</string>
+    <string name="split_tunnel_bulk_live_rebuild_format">%1$s · VPN 将自动刷新</string>
     <string name="split_tunnel_cleared_snackbar">已清空所选应用</string>
     <string name="split_tunnel_mode_section">代理模式</string>
     <string name="split_tunnel_mode_off">关闭</string>
@@ -586,6 +598,12 @@
     <string name="split_tunnel_copy_from_network">从其他网络复制</string>
     <string name="split_tunnel_copy_from_network_desc">选择一个配置以复制其已选应用列表</string>
     <string name="split_tunnel_copy_source_global">全局默认</string>
+    <plurals name="split_tunnel_selected_visible_snackbar">
+        <item quantity="other">已选择 %1$d 个应用</item>
+    </plurals>
+    <plurals name="split_tunnel_deselected_visible_snackbar">
+        <item quantity="other">已取消选择 %1$d 个应用</item>
+    </plurals>
     <plurals name="split_tunnel_copied_snackbar">
         <item quantity="other">已复制 %1$d 个包名</item>
     </plurals>
@@ -593,7 +611,7 @@
         <item quantity="other">已粘贴 %1$d 个应用</item>
     </plurals>
     <plurals name="split_tunnel_pasted_with_skipped_snackbar">
-        <item quantity="other">已粘贴 %1$d 个应用（%2$d 个未安装）</item>
+        <item quantity="other">已粘贴 %1$d 个应用（已跳过 %2$d 项）</item>
     </plurals>
     <string name="split_tunnel_paste_empty_snackbar">剪贴板中没有有效的包名</string>
     <string name="split_tunnel_paste_none_installed_snackbar">粘贴的应用均未安装</string>
@@ -651,6 +669,7 @@
     <string name="settings_permissions_always_on_desc">设备重启后自动保持 VPN 隧道连接，并可按需阻止非 VPN 流量</string>
     <string name="settings_permissions_always_on_desc_active">系统已为 EasyTier 启用始终开启 VPN，重启后自动重连</string>
     <string name="settings_permissions_always_on_desc_lockdown">已同时启用始终开启 VPN 与阻止无 VPN 连接（断网保护）</string>
+    <string name="settings_permissions_always_on_desc_vpn_off">VPN 模式已关闭，Android 始终开启 VPN 仅在启用 VPN 模式后生效</string>
     <string name="settings_permissions_always_on_action">配置指引</string>
     <string name="settings_permissions_status_checking">检查中</string>
     <string name="settings_permissions_status_granted">已开启</string>
@@ -1014,12 +1033,18 @@
     <string name="biometric_reveal_secret_subtitle">验证身份以显示明文密钥</string>
     <string name="biometric_export_title">解锁配置导出</string>
     <string name="biometric_export_subtitle">验证身份以查看或导出明文密钥</string>
+    <string name="biometric_auth_error_temporary_lockout">尝试次数过多，生物识别已暂时锁定，请稍后重试或使用设备锁屏密码</string>
+    <string name="biometric_auth_error_permanent_lockout">生物识别已锁定，请先使用设备锁屏密码解锁后再试</string>
+    <string name="biometric_auth_error_unavailable">当前无法使用生物识别或设备锁屏验证，请检查系统安全设置</string>
+    <string name="biometric_auth_error_generic">身份验证失败，请重试</string>
+    <string name="biometric_auth_error_generic_with_detail">身份验证失败：%1$s</string>
 
     <!-- VPN 前台服务通知 -->
     <string name="vpn_channel_name">EasyTier VPN</string>
     <string name="vpn_channel_desc">EasyTier 网络服务运行状态</string>
     <string name="vpn_state_starting">启动中</string>
     <string name="vpn_state_reconnecting">正在重连</string>
+    <string name="vpn_state_reconnect_failed">重连失败，请重试</string>
     <string name="vpn_state_stopping">正在停止</string>
     <string name="vpn_state_running">运行中 · %1$s</string>
     <string name="vpn_state_running_exit_node">运行中 · %1$s · 出口节点：%2$s</string>
@@ -1191,7 +1216,9 @@
     <string name="auto_tunnel_status_no_internet">无互联网访问</string>
     <string name="auto_tunnel_status_unvalidated">网络连接未验证</string>
     <string name="auto_tunnel_status_badge_trusted">受信任</string>
+    <string name="auto_tunnel_status_badge_mapped">已映射</string>
     <string name="auto_tunnel_status_badge_untrusted">未受信任</string>
+    <string name="auto_tunnel_status_mapped_target">路由至 %1$s</string>
     <string name="auto_tunnel_status_action_add_trusted">添加到受信任</string>
     <string name="auto_tunnel_status_action_copy_ssid">复制 SSID</string>
     <string name="auto_tunnel_status_action_setup">去设置</string>
@@ -1250,6 +1277,11 @@
     <string name="auto_tunnel_mapping_dialog_target_label">目标网络</string>
     <string name="auto_tunnel_mapping_dialog_no_networks">暂无已保存网络，请先在首页添加网络</string>
     <string name="auto_tunnel_mapping_dialog_trusted_conflict">该 Wi-Fi 当前位于受信任列表，保存映射后将自动从受信任列表移除</string>
+    <string name="auto_tunnel_mapping_dialog_wildcard_override">命中受信任通配符规则「%1$s」，保存后此显式映射将优先生效</string>
+    <string name="auto_tunnel_trust_mapped_dialog_title">改为受信任 Wi-Fi？</string>
+    <string name="auto_tunnel_trust_mapped_dialog_message">「%1$s」当前已映射到「%2$s」。将其添加到受信任 Wi-Fi 将移除该映射，并在连接此 Wi-Fi 时保持 VPN 断开。</string>
+    <string name="auto_tunnel_trust_mapped_dialog_message_missing">「%1$s」当前存在已保存的 Wi-Fi 映射。将其添加到受信任 Wi-Fi 将移除该映射，并在连接此 Wi-Fi 时保持 VPN 断开。</string>
+    <string name="auto_tunnel_trust_mapped_dialog_confirm">信任并移除映射</string>
     <string name="auto_tunnel_snackbar_mapping_saved">已将「%1$s」映射到「%2$s」</string>
     <string name="auto_tunnel_snackbar_mapping_saved_moved">已将「%1$s」从受信任列表移至映射到「%2$s」</string>
     <string name="auto_tunnel_snackbar_no_saved_networks">请先在首页添加至少一个网络</string>
@@ -1334,6 +1366,12 @@
     <!-- Android TV / 无文件选择器或无相机回退提示 -->
     <string name="import_file_picker_unavailable_hint">当前设备无系统文件选择器，请改用「从 URL 导入」或「粘贴 TOML」</string>
     <string name="import_camera_unavailable_hint">当前设备无可用相机，请改用「从 URL 导入」或「粘贴 TOML」</string>
+    <string name="backup_save_picker_unavailable_hint">当前设备无系统文件选择器，无法保存备份文件</string>
+    <string name="backup_open_picker_unavailable_hint">当前设备无系统文件选择器，无法选择备份文件</string>
+    <string name="toml_save_picker_unavailable_hint">当前设备无系统文件选择器，请改用「复制」或「分享」导出</string>
+    <string name="toml_zip_save_picker_unavailable_hint">当前设备无系统文件选择器，请改用「分享」导出 ZIP 压缩包</string>
+    <string name="toml_qr_save_picker_unavailable_hint">当前设备无系统文件选择器，可直接扫描二维码或改用「分享」导出</string>
+    <string name="logs_save_picker_unavailable_hint">当前设备无系统文件选择器，请改用「复制」或「分享」导出日志</string>
     <!-- 安全与隐私（应用锁与防截屏） -->
     <string name="settings_security">安全与隐私</string>
     <string name="settings_keywords_security">security app lock biometric fingerprint face pin privacy screen protection screenshot recents quick controls tile 安全 隐私 应用锁 生物识别 指纹 面容 密码 防截屏 录屏 最近任务 快捷控制 磁贴 锁定 宽限</string>
@@ -1382,20 +1420,32 @@
     <string name="backup_tab_create">创建备份</string>
     <string name="backup_tab_restore">恢复备份</string>
     <string name="backup_included_title">备份包含内容</string>
-    <string name="backup_included_networks_protected">%1$d 个已保存网络（密钥已加密保护）</string>
-    <string name="backup_included_networks_unencrypted">%1$d 个已保存网络（包含明文密钥）</string>
-    <string name="backup_included_networks_plain">%1$d 个已保存网络</string>
-    <string name="backup_included_auto_tunnel">自动隧道与 %1$d 个受信任 Wi-Fi</string>
-    <string name="backup_included_split_tunnel_exclude">分应用代理（%1$d 个排除应用）</string>
-    <string name="backup_included_split_tunnel_include">分应用代理（%1$d 个仅代理应用）</string>
+    <plurals name="backup_included_networks_protected">
+        <item quantity="other">%1$d 个已保存网络（密钥已加密保护）</item>
+    </plurals>
+    <plurals name="backup_included_networks_unencrypted">
+        <item quantity="other">%1$d 个已保存网络（包含明文密钥）</item>
+    </plurals>
+    <plurals name="backup_included_networks_plain">
+        <item quantity="other">%1$d 个已保存网络</item>
+    </plurals>
+    <plurals name="backup_included_auto_tunnel">
+        <item quantity="other">自动隧道与 %1$d 个受信任 Wi-Fi</item>
+    </plurals>
+    <plurals name="backup_included_split_tunnel_exclude">
+        <item quantity="other">分应用代理（%1$d 个排除应用）</item>
+    </plurals>
+    <plurals name="backup_included_split_tunnel_include">
+        <item quantity="other">分应用代理（%1$d 个仅代理应用）</item>
+    </plurals>
     <string name="backup_included_split_tunnel_off">分应用代理（未开启）</string>
     <string name="backup_included_preferences">DNS、自定义 Hosts 与应用偏好</string>
     <string name="backup_encrypt_title">使用密码加密</string>
-    <string name="backup_encrypt_subtitle">AES-256-GCM 认证加密归档（.etbackup）</string>
+    <string name="backup_encrypt_subtitle">使用密码加密保护的备份文件（.etbackup）</string>
     <string name="backup_passphrase_label">密码</string>
     <string name="backup_confirm_passphrase_label">确认密码</string>
     <string name="backup_cd_toggle_passphrase">切换密码可见性</string>
-    <string name="backup_unencrypted_secret_warning">警告：当前已保存网络包含 network_secret 密钥。关闭加密后，密钥将以明文保存在备份文件中，建议开启密码加密。</string>
+    <string name="backup_unencrypted_secret_warning">警告：当前已保存网络包含网络密钥。关闭加密后，密钥将以明文保存在备份文件中，建议开启密码加密。</string>
     <string name="backup_unencrypted_general_warning">未加密备份将以明文保存您的网络配置、Wi-Fi SSID 与偏好设置。</string>
     <string name="backup_action_save_encrypted">保存加密备份</string>
     <string name="backup_action_save_unencrypted">保存未加密备份</string>
@@ -1403,20 +1453,43 @@
     <string name="backup_err_passphrase_mismatch">两次输入的密码不一致</string>
     <string name="backup_saved_snackbar">已保存备份文件</string>
     <string name="backup_err_save_failed">保存备份失败：%1$s</string>
-    <string name="backup_restore_intro">选择之前导出的 .etbackup 备份文件。应用会先完成解密与校验，再停止活跃服务并原子替换本地配置。</string>
+    <string name="backup_restore_intro">选择之前导出的 .etbackup 备份文件。应用会先完成解密与校验；确认恢复后将永久替换全部本地网络与可迁移设置（而非合并）。</string>
     <string name="backup_action_choose_file">选择备份文件（.etbackup）</string>
     <string name="backup_action_change_file">更换文件</string>
     <string name="backup_selected_file_label">已选文件：%1$s</string>
     <string name="backup_action_unlock_preview">解锁并预览</string>
     <string name="backup_preview_title">备份内容预览</string>
-    <string name="backup_preview_networks">%1$d 个网络（%2$d 个已启用，恢复时自动生成新实例 ID）</string>
-    <string name="backup_preview_dns_hosts">DNS（%1$d 个上游）、自定义 Hosts（%2$d 条）与偏好设置</string>
+    <plurals name="backup_preview_networks">
+        <item quantity="other">%1$d 个网络（%2$d 个已启用，恢复时自动生成新实例 ID）</item>
+    </plurals>
+    <plurals name="backup_preview_dns_servers_part">
+        <item quantity="other">%1$d 个上游</item>
+    </plurals>
+    <plurals name="backup_preview_custom_hosts_part">
+        <item quantity="other">%1$d 条</item>
+    </plurals>
+    <string name="backup_preview_dns_hosts">DNS（%1$s）、自定义 Hosts（%2$s）与偏好设置</string>
+    <string name="backup_restore_overwrite_warning_title">将替换全部本地数据</string>
+    <string name="backup_restore_overwrite_warning_body">恢复备份会永久替换此设备上已保存的全部网络与可迁移设置，而不会与现有数据合并。</string>
+    <string name="backup_restore_compare_networks">网络：%1$d 个本地 → %2$d 个备份</string>
+    <string name="backup_restore_compare_trusted_wifi">受信任 Wi-Fi：%1$d 个本地 → %2$d 个备份</string>
+    <string name="backup_restore_compare_split_tunnel">分应用代理：%1$d 个本地 → %2$d 个备份</string>
+    <string name="backup_restore_legacy_mappings_notice">此备份包含旧版本或无法匹配的自动隧道网络映射，受影响的规则将重置为「全部已启用网络」。</string>
     <string name="backup_restore_stop_service_notice">恢复前将自动停止当前运行中的 VPN 与自动隧道服务。</string>
-    <string name="backup_action_confirm_restore">确认恢复备份</string>
+    <string name="backup_action_confirm_restore">覆盖并恢复</string>
     <string name="backup_restore_success_title">备份恢复完成</string>
-    <string name="backup_restore_success_detail">已恢复 %1$d 个网络、%2$d 个受信任 Wi-Fi、%3$d 个分应用规则与全部可迁移偏好设置。</string>
+    <plurals name="backup_restore_success_networks_part">
+        <item quantity="other">%1$d 个网络</item>
+    </plurals>
+    <plurals name="backup_restore_success_wifi_part">
+        <item quantity="other">%1$d 个受信任 Wi-Fi</item>
+    </plurals>
+    <plurals name="backup_restore_success_split_apps_part">
+        <item quantity="other">%1$d 个分应用规则</item>
+    </plurals>
+    <string name="backup_restore_success_detail">已恢复 %1$s、%2$s、%3$s与全部可迁移偏好设置。</string>
     <string name="backup_err_auth_failed">密码错误或备份文件已损坏，未修改任何本地数据，请重试。</string>
-    <string name="backup_err_unsupported_version">备份文件版本（v%1$d）高于当前应用支持的版本，请先更新应用。</string>
+    <string name="backup_err_unsupported_version">此备份由更新版本的 EasyTier 创建（格式 v%1$d），请先更新应用。</string>
     <string name="backup_err_invalid_format">无效或已损坏的 .etbackup 备份文件。</string>
     <string name="backup_err_limit_exceeded">备份文件超过安全大小限制，已拒绝加载。</string>
     <string name="backup_err_security">检测到不安全的归档路径，已拒绝加载。</string>

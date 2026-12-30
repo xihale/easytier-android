@@ -55,7 +55,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.easytier.android.R
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.rememberIsTelevisionDevice
+import com.easytier.android.util.withGlobalSecurePolicy
 
 /** 统一弹窗容器：遵循 DESIGN.md 16dp 圆角、纯净 surfaceContainerLowest 底色与 0dp 色调海拔。 */
 @Composable
@@ -140,7 +142,11 @@ fun ConfirmDialog(
     val dismiss = dismissText ?: stringResource(R.string.common_cancel)
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        properties = DialogProperties().withGlobalSecurePolicy(),
+        title = {
+            GlobalSecureWindowEffect()
+            Text(title)
+        },
         text = { Text(text) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
@@ -197,7 +203,11 @@ fun TextInputDialog(
 
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        properties = DialogProperties().withGlobalSecurePolicy(),
+        title = {
+            GlobalSecureWindowEffect()
+            Text(title)
+        },
         text = {
             OutlinedTextField(
                 value = fieldValue,
@@ -251,7 +261,11 @@ fun RadioChoiceDialog(
 ) {
     AppAlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        properties = DialogProperties().withGlobalSecurePolicy(),
+        title = {
+            GlobalSecureWindowEffect()
+            Text(title)
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 options.forEach { (value, labelRes) ->

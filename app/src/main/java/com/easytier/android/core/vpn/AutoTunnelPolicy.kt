@@ -144,6 +144,27 @@ internal fun isTrustedWifiSsid(
     return matchedPositive
 }
 
+/**
+ * 返回当前令 [ssid] 受信任的规则文本；若 [ssid] 不受规则集信任（例如未命中任何正向规则，或被 `!` 排除规则排除）则返回 `null`。
+ * - `useWildcards == false` 时仅在精确命中时返回 [ssid]；
+ * - `useWildcards == true` 时优先返回精确命中规则，否则按不区分大小写的字典序返回首个命中的正向通配符规则。
+ */
+internal fun matchingTrustedWifiRule(
+    ssid: String,
+    rules: Set<String>,
+    useWildcards: Boolean,
+): String? {
+    if (!isTrustedWifiSsid(ssid, rules, useWildcards)) return null
+    if (!useWildcards) return ssid
+    if (ssid in rules && matchesTrustedWifiRule(ssid, ssid, useWildcards = true)) {
+        return ssid
+    }
+    return rules
+        .asSequence()
+        .filter { rule -> matchesTrustedWifiRule(ssid, rule, useWildcards = true) }
+        .minWithOrNull(compareBy<String> { it.lowercase() }.thenBy { it })
+}
+
 internal val DEFAULT_SCREEN_SLEEP_SNAPSHOT =
     ScreenSleepSnapshot(
         screenInteractive = true,
@@ -408,12 +429,6 @@ internal fun evaluateAutoTunnelDecision(
             if (!network.locationPermissionGranted || ssid == null) {
                 // 位置权限被拒绝/回收或无法读取 SSID 时，安全降级为仅传输层模式：不对 Wi-Fi 盲目启停
                 AutoTunnelDecision.Skip("wifi_ssid_unavailable")
-            } else if (isTrustedWifiSsid(ssid, config.trustedWifiSsids, config.useWildcards)) {
-                if (vpnRunning) {
-                    AutoTunnelDecision.StopVpn(delaySeconds = config.wifiStopDelaySec)
-                } else {
-                    AutoTunnelDecision.Skip("trusted_wifi")
-                }
             } else if (mappedNetworkId != null) {
                 evaluateStartBranch(
                     config = config,
@@ -425,6 +440,12 @@ internal fun evaluateAutoTunnelDecision(
                     screenSleep = screenSleep,
                     minuteOfDay = minuteOfDay,
                 )
+            } else if (isTrustedWifiSsid(ssid, config.trustedWifiSsids, config.useWildcards)) {
+                if (vpnRunning) {
+                    AutoTunnelDecision.StopVpn(delaySeconds = config.wifiStopDelaySec)
+                } else {
+                    AutoTunnelDecision.Skip("trusted_wifi")
+                }
             } else if (config.connectOnUntrustedWifi) {
                 evaluateStartBranch(
                     config = config,
