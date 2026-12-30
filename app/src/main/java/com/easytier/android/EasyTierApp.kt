@@ -182,7 +182,9 @@ class AppContainer(
                 networksRepository.networks,
                 settingsRepository.settings,
             ) { networks, settings ->
-                networks.map { it.config.networkSecret } + settings.trustedWifiSsids
+                networks.map { it.config.networkSecret } +
+                    settings.trustedWifiSsids +
+                    settings.wifiSsidNetworkMappings.keys
             }.collect { secrets ->
                 diagnosticLogStore.updateKnownSecrets(secrets)
             }

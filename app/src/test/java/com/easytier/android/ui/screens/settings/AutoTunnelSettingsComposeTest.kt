@@ -7,12 +7,15 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.v2.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.easytier.android.core.vpn.WifiLocationPermissionState
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.ui.theme.EasyTierTheme
 import org.junit.Assert.assertEquals
@@ -240,5 +243,117 @@ class AutoTunnelSettingsComposeTest {
         composeRule.onNodeWithText("Wi-Fi name (SSID)").performTextInput("Home-Guest")
         composeRule.onNodeWithText("OK").performClick()
         assertEquals(listOf("!Home-Guest"), addedRules)
+    }
+
+    @Test
+    fun `wifi network mappings card shows rows, conflict warning in dialog, and saves or removes mappings`() {
+        val savedMappings = mutableListOf<Pair<String, String>>()
+        val removedMappings = mutableListOf<String>()
+        val networks =
+            listOf(
+                SavedNetwork(id = "net-office", config = NetworkConfig(networkName = "Office Mesh"), enabled = true),
+                SavedNetwork(id = "net-lab", config = NetworkConfig(networkName = "Lab Mesh"), enabled = true),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings =
+                        AppSettings(
+                            autoTunnelEnabled = true,
+                            trustedWifiSsids = setOf("Home_5G"),
+                            wifiSsidNetworkMappings = mapOf("Office_5G" to "net-office"),
+                        ),
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = "Office_5G",
+                    savedNetworks = networks,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onSaveWifiMapping = { ssid, networkId -> savedMappings.add(ssid to networkId) },
+                    onRemoveWifiMapping = { removedMappings.add(it) },
+                    onToggleUseWildcards = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // Existing mapping row is rendered with target network label.
+        composeRule.onNodeWithText("Wi-Fi network mappings").performScrollTo().assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Connected now · Routes to Office Mesh")
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // Removing an existing mapping calls onRemoveWifiMapping.
+        composeRule.onNodeWithContentDescription("Remove Office_5G").performScrollTo().performClick()
+        assertEquals(listOf("Office_5G"), removedMappings)
+
+        // Opening Add mapping dialog and typing a trusted SSID shows conflict notice and saves mapping.
+        composeRule.onNodeWithText("Add mapping").performScrollTo().performClick()
+        composeRule.onNodeWithText("Wi-Fi name (SSID)").performTextInput("Home_5G")
+        composeRule
+            .onNodeWithText("This Wi-Fi is in Trusted Wi-Fi and will be moved to mappings when saved.")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("Lab Mesh").performClick()
+        composeRule.onNodeWithText("OK").performClick()
+        assertEquals(listOf("Home_5G" to "net-lab"), savedMappings)
+    }
+
+    @Test
+    fun `network triggers transport target picker updates selected network id`() {
+        var selectedMobileNetworkId: String? = null
+        val networks =
+            listOf(
+                SavedNetwork(id = "net-office", config = NetworkConfig(networkName = "Office Mesh"), enabled = true),
+                SavedNetwork(id = "net-mobile", config = NetworkConfig(networkName = "Mobile Relay"), enabled = true),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings =
+                        AppSettings(
+                            autoTunnelEnabled = true,
+                            autoTunnelOnUntrustedWifi = true,
+                            autoTunnelOnMobileData = true,
+                            autoTunnelOnEthernet = false,
+                        ),
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = null,
+                    savedNetworks = networks,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUseWildcards = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onSelectMobileDataNetwork = { selectedMobileNetworkId = it },
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag("auto_tunnel_target_mobile_data").performScrollTo().performClick()
+        composeRule.onNodeWithText("Mobile Relay").performClick()
+        assertEquals("net-mobile", selectedMobileNetworkId)
     }
 }

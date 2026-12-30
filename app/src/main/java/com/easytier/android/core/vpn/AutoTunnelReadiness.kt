@@ -39,11 +39,12 @@ internal enum class AutoTunnelReadiness {
             }
 }
 
-/** 是否至少启用了一个自动隧道网络触发开关（不受信任 Wi-Fi / 移动数据 / 以太网）。 */
+/** 是否至少启用了一个自动隧道网络触发开关（不受信任 Wi-Fi / 移动数据 / 以太网 / Wi-Fi SSID 映射）。 */
 internal fun hasAnyAutoTunnelTrigger(settings: AppSettings): Boolean =
     settings.autoTunnelOnUntrustedWifi ||
         settings.autoTunnelOnMobileData ||
-        settings.autoTunnelOnEthernet
+        settings.autoTunnelOnEthernet ||
+        settings.wifiSsidNetworkMappings.isNotEmpty()
 
 /**
  * 纯函数：根据 [AppSettings]、已勾选网络数量与 [WifiLocationPermissionState] 解析统一的自动隧道就绪状态。

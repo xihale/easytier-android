@@ -12,7 +12,7 @@ import java.util.TimeZone
 internal interface AutoTunnelActions {
     fun isVpnPermissionNeeded(): Boolean
 
-    suspend fun startVpn(): Boolean
+    suspend fun startVpn(targetNetworkId: String? = null): Boolean
 
     suspend fun stopVpn()
 
@@ -68,6 +68,7 @@ internal class AutoTunnelCoordinator(
         data class StartVpnCompleted(
             val generation: Long,
             val started: Boolean,
+            val targetNetworkId: String?,
         ) : CoordinatorEvent
     }
 
@@ -88,6 +89,9 @@ internal class AutoTunnelCoordinator(
     private var manualOverrideFingerprint: NetworkFingerprint? = null
     private var expectedVpnRunningFromAuto: Boolean? = null
     private var expectedStartFingerprint: NetworkFingerprint? = null
+    private var activeTargetNetworkId: String? = null
+    private var expectedStartTargetNetworkId: String? = null
+    private var inFlightStartTargetNetworkId: String? = null
     private var lastNotifiedBlockForTransition: Pair<NetworkFingerprint, AutoTunnelBlockReason>? = null
 
     private var pendingStopJob: Job? = null
@@ -229,10 +233,12 @@ internal class AutoTunnelCoordinator(
                         wasOnWifi = wasOnWifi,
                         screenSleep = screenSleepState,
                         minuteOfDay = currentMinuteOfDay(nowWallClockMs(), timeZoneProvider()),
+                        activeTargetNetworkId = activeTargetNetworkId,
                     )
                 if (rechecked is AutoTunnelDecision.StopVpn && vpnRunning) {
                     expectedVpnRunningFromAuto = false
                     expectedStartFingerprint = null
+                    expectedStartTargetNetworkId = null
                     launchStopVpn()
                 }
             }
@@ -246,13 +252,22 @@ internal class AutoTunnelCoordinator(
             is CoordinatorEvent.StartVpnCompleted -> {
                 if (event.generation != startVpnGen) return
                 startVpnJob = null
+                inFlightStartTargetNetworkId = null
                 if (!event.started) {
                     if (expectedVpnRunningFromAuto == true) {
                         expectedVpnRunningFromAuto = null
                         expectedStartFingerprint = null
+                        expectedStartTargetNetworkId = null
                     }
                 } else {
+                    activeTargetNetworkId = event.targetNetworkId
                     lastNotifiedBlockForTransition = null
+                    if (vpnRunning && expectedVpnRunningFromAuto == true) {
+                        expectedVpnRunningFromAuto = null
+                        expectedStartFingerprint = null
+                        expectedStartTargetNetworkId = null
+                    }
+                    reconcile()
                 }
             }
         }
@@ -266,6 +281,9 @@ internal class AutoTunnelCoordinator(
             manualOverrideFingerprint = null
             expectedVpnRunningFromAuto = null
             expectedStartFingerprint = null
+            activeTargetNetworkId = null
+            expectedStartTargetNetworkId = null
+            inFlightStartTargetNetworkId = null
             lastNotifiedBlockForTransition = null
             return
         }
@@ -335,12 +353,22 @@ internal class AutoTunnelCoordinator(
             if (expected != null && expected == running) {
                 expectedVpnRunningFromAuto = null
                 expectedStartFingerprint = null
+                expectedStartTargetNetworkId = null
+            } else if (startVpnJob?.isActive == true && expected == true && !running) {
+                // 目标网络切换期间短暂出现 running=false，不应误判为用户手动覆盖
             } else if (config.enabled && !sleeping && !prevSleeping && lastFingerprint != null) {
                 // 非自动隧道发起且非休眠状态变更 -> 视为用户手动覆盖当前网络
                 manualOverrideFingerprint = stableNetwork.fingerprint
+                if (!running) {
+                    activeTargetNetworkId = null
+                }
                 cancelPendingStop()
                 return
             }
+        }
+
+        if (!running && startVpnJob?.isActive != true) {
+            activeTargetNetworkId = null
         }
 
         if (running) {
@@ -423,16 +451,28 @@ internal class AutoTunnelCoordinator(
                 wasOnWifi = wasOnWifi,
                 screenSleep = screenSleepState,
                 minuteOfDay = minuteOfDay,
+                activeTargetNetworkId = activeTargetNetworkId,
             )
 
         when (decision) {
-            AutoTunnelDecision.StartVpn -> {
+            is AutoTunnelDecision.StartVpn -> {
                 cancelPendingStop()
                 cancelScheduleBoundaryTimer()
-                if (startVpnJob?.isActive == true ||
-                    (expectedVpnRunningFromAuto == true && expectedStartFingerprint == currentFingerprint)
+                val desiredTarget = decision.targetNetworkId
+                if (startVpnJob?.isActive == true && inFlightStartTargetNetworkId == desiredTarget) {
+                    return
+                }
+                if (
+                    expectedVpnRunningFromAuto == true &&
+                    expectedStartTargetNetworkId == desiredTarget
                 ) {
                     return
+                }
+                if (startVpnJob?.isActive == true) {
+                    startVpnGen++
+                    startVpnJob?.cancel()
+                    startVpnJob = null
+                    inFlightStartTargetNetworkId = null
                 }
                 if (actions.isVpnPermissionNeeded()) {
                     notifyBlockedOnceForTransition(currentFingerprint, AutoTunnelBlockReason.VPN_PERMISSION_REQUIRED)
@@ -440,19 +480,27 @@ internal class AutoTunnelCoordinator(
                 }
                 expectedVpnRunningFromAuto = true
                 expectedStartFingerprint = currentFingerprint
+                expectedStartTargetNetworkId = desiredTarget
+                inFlightStartTargetNetworkId = desiredTarget
                 startVpnGen++
                 val gen = startVpnGen
                 startVpnJob =
                     scope.launch {
                         val started =
                             try {
-                                actions.startVpn()
+                                actions.startVpn(desiredTarget)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (_: Throwable) {
                                 false
                             }
-                        enqueue(CoordinatorEvent.StartVpnCompleted(generation = gen, started = started))
+                        enqueue(
+                            CoordinatorEvent.StartVpnCompleted(
+                                generation = gen,
+                                started = started,
+                                targetNetworkId = desiredTarget,
+                            ),
+                        )
                     }
             }
 
@@ -534,9 +582,11 @@ internal class AutoTunnelCoordinator(
         when (network.transport) {
             NetworkTransport.WIFI -> {
                 val ssid = if (network.locationPermissionGranted) network.normalizedSsid else null
+                val hasMappedTarget =
+                    ssid != null && !config.wifiSsidNetworkMappings[ssid].isNullOrBlank()
                 ssid != null &&
                     !isTrustedWifiSsid(ssid, config.trustedWifiSsids, config.useWildcards) &&
-                    config.connectOnUntrustedWifi
+                    (hasMappedTarget || config.connectOnUntrustedWifi)
             }
 
             NetworkTransport.CELLULAR -> {

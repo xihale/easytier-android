@@ -180,7 +180,7 @@ class AutoTunnelReadinessTest {
     }
 
     @Test
-    fun `hasAnyAutoTunnelTrigger checks all three trigger switches`() {
+    fun `hasAnyAutoTunnelTrigger checks all three trigger switches and ssid mappings`() {
         val base =
             AppSettings(
                 autoTunnelOnUntrustedWifi = false,
@@ -191,5 +191,6 @@ class AutoTunnelReadinessTest {
         assertTrue(hasAnyAutoTunnelTrigger(base.copy(autoTunnelOnUntrustedWifi = true)))
         assertTrue(hasAnyAutoTunnelTrigger(base.copy(autoTunnelOnMobileData = true)))
         assertTrue(hasAnyAutoTunnelTrigger(base.copy(autoTunnelOnEthernet = true)))
+        assertTrue(hasAnyAutoTunnelTrigger(base.copy(wifiSsidNetworkMappings = mapOf("Office_5G" to "net-office"))))
     }
 }

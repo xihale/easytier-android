@@ -24,6 +24,7 @@ import androidx.core.content.ContextCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.MainActivity
 import com.easytier.android.R
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.util.runIgnoringExceptions
 import kotlinx.coroutines.CoroutineDispatcher
@@ -296,6 +297,25 @@ internal fun watchingNotificationTextRes(readiness: WifiLocationPermissionState)
             permissionState = readiness,
         ),
     )
+
+/**
+ * 根据自动隧道策略解析本次应启动的目标网络列表：
+ * - 若指定了非空 `targetNetworkId` 且该网络仍存在于已保存列表中，则仅启动该网络；
+ * - 若 `targetNetworkId` 为空或对应网络已被删除，则回退为全部已勾选（`enabled == true`）的网络。
+ */
+internal fun resolveAutoTunnelTargetNetworks(
+    allNetworks: List<SavedNetwork>,
+    targetNetworkId: String?,
+): List<SavedNetwork> {
+    val normalizedTargetId = targetNetworkId?.trim()?.takeIf { it.isNotEmpty() }
+    if (normalizedTargetId != null) {
+        val matched = allNetworks.firstOrNull { it.id == normalizedTargetId }
+        if (matched != null) {
+            return listOf(matched)
+        }
+    }
+    return allNetworks.filter { it.enabled }
+}
 
 /** 将全局 [AppSettings] 投影为去重后的 [AutoTunnelConfig] 流。 */
 internal fun Flow<AppSettings>.distinctAutoTunnelConfig(): Flow<AutoTunnelConfig> =
@@ -583,7 +603,7 @@ class AutoTunnelService : Service() {
                 }
             }
 
-            override suspend fun startVpn(): Boolean {
+            override suspend fun startVpn(targetNetworkId: String?): Boolean {
                 val settings =
                     app.container.settingsRepository.settings
                         .first()
@@ -592,15 +612,15 @@ class AutoTunnelService : Service() {
                     notifyBlockedOnce(AutoTunnelBlockReason.VPN_PERMISSION_REQUIRED)
                     return false
                 }
-                val enabledNetworks =
+                val allNetworks =
                     app.container.networksRepository.networks
                         .first()
-                        .filter { it.enabled }
-                if (enabledNetworks.isEmpty()) {
-                    Log.d(TAG, "自动隧道跳过启动：没有勾选的网络")
+                val targetNetworks = resolveAutoTunnelTargetNetworks(allNetworks, targetNetworkId)
+                if (targetNetworks.isEmpty()) {
+                    Log.d(TAG, "自动隧道跳过启动：没有可启动的目标网络")
                     return false
                 }
-                val result = controller.startService(enabledNetworks)
+                val result = controller.startService(targetNetworks)
                 if (result.isFailure) {
                     Log.w(TAG, "自动隧道启动服务失败: ${result.exceptionOrNull()?.message}")
                 }

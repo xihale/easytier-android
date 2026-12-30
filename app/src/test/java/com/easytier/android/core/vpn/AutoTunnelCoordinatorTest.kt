@@ -27,12 +27,14 @@ class AutoTunnelCoordinatorTest {
     ) : AutoTunnelActions {
         var startCalls = 0
         var stopCalls = 0
+        val startedTargets = mutableListOf<String?>()
         val blockedReasons = mutableListOf<AutoTunnelBlockReason>()
 
         override fun isVpnPermissionNeeded(): Boolean = vpnPermissionNeeded
 
-        override suspend fun startVpn(): Boolean {
+        override suspend fun startVpn(targetNetworkId: String?): Boolean {
             startCalls++
+            startedTargets.add(targetNetworkId)
             return true
         }
 
@@ -275,7 +277,7 @@ class AutoTunnelCoordinatorTest {
                 object : AutoTunnelActions {
                     override fun isVpnPermissionNeeded(): Boolean = false
 
-                    override suspend fun startVpn(): Boolean {
+                    override suspend fun startVpn(targetNetworkId: String?): Boolean {
                         startCalls++
                         return startGate.await()
                     }
@@ -351,7 +353,7 @@ class AutoTunnelCoordinatorTest {
                         return true
                     }
 
-                    override suspend fun startVpn(): Boolean = false
+                    override suspend fun startVpn(targetNetworkId: String?): Boolean = false
 
                     override suspend fun stopVpn() = Unit
 
@@ -389,7 +391,7 @@ class AutoTunnelCoordinatorTest {
                     object : AutoTunnelActions {
                         override fun isVpnPermissionNeeded(): Boolean = false
 
-                        override suspend fun startVpn(): Boolean {
+                        override suspend fun startVpn(targetNetworkId: String?): Boolean {
                             startCalls.incrementAndGet()
                             return startGate.await()
                         }
@@ -803,5 +805,70 @@ class AutoTunnelCoordinatorTest {
             )
             runCurrent()
             assertEquals(1, actions.startCalls)
+        }
+
+    @Test
+    fun `switching between mapped ssids and cellular target switches cleanly without latching manual override`() =
+        runTest {
+            val actions = FakeAutoTunnelActions()
+            val coordinator = AutoTunnelCoordinator(this, actions)
+            coordinator.updateConfig(
+                defaultConfig.copy(
+                    wifiSsidNetworkMappings =
+                        mapOf(
+                            "Office_5G" to "net-office",
+                            "Lab_WiFi" to "net-lab",
+                        ),
+                    mobileDataNetworkId = "net-mobile",
+                ),
+            )
+
+            // 1. Connect to Office_5G -> starts net-office.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "\"Office_5G\"",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = true,
+                ),
+            )
+            runCurrent()
+            coordinator.updateVpnState(running = true, sleeping = false)
+            runCurrent()
+            assertEquals(listOf("net-office"), actions.startedTargets)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            // 2. Switch to Lab_WiFi while VPN is running -> switches target to net-lab.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.WIFI,
+                    wifiSsid = "\"Lab_WiFi\"",
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                    locationPermissionGranted = true,
+                ),
+            )
+            runCurrent()
+            assertEquals(listOf("net-office", "net-lab"), actions.startedTargets)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            // 3. Switch to cellular -> switches target to net-mobile.
+            coordinator.updateNetworkState(
+                AutoTunnelNetworkState(
+                    transport = NetworkTransport.CELLULAR,
+                    hasInternet = true,
+                    hasValidatedInternet = true,
+                ),
+            )
+            runCurrent()
+            assertEquals(listOf("net-office", "net-lab", "net-mobile"), actions.startedTargets)
+            assertFalse(coordinator.isManualOverrideActive)
+
+            // 4. Manual stop after target switches still latches manual override.
+            coordinator.updateVpnState(running = false, sleeping = false)
+            runCurrent()
+            assertTrue(coordinator.isManualOverrideActive)
+            assertEquals(3, actions.startCalls)
         }
 }
