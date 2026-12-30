@@ -29,7 +29,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
@@ -75,8 +74,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.app.ActivityCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -98,6 +95,7 @@ import com.easytier.android.core.vpn.normalizeWifiSsid
 import com.easytier.android.core.vpn.resolveAutoTunnelReadiness
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
+import com.easytier.android.ui.components.AppDialogSurface
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.GroupedSection
@@ -1428,205 +1426,77 @@ private fun WifiMappingDialog(
     val normalizedSsid = normalizeWifiSsid(ssidInput)
     val hasTrustedConflict = normalizedSsid != null && normalizedSsid in trustedWifiSsids
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            modifier =
-                Modifier
-                    .padding(horizontal = 24.dp)
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
+    AppDialogSurface(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(
-                    text =
-                        stringResource(
-                            if (isEditing) {
-                                R.string.auto_tunnel_mapping_dialog_edit_title
-                            } else {
-                                R.string.auto_tunnel_mapping_dialog_add_title
-                            },
-                        ),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                OutlinedTextField(
-                    value = ssidInput,
-                    onValueChange = { next ->
-                        ssidInput = next
-                        if (ssidError != null) {
-                            ssidError = if (normalizeWifiSsid(next) == null) invalidError else null
-                        }
-                    },
-                    enabled = !isEditing,
-                    label = { Text(stringResource(R.string.auto_tunnel_add_manual_label)) },
-                    placeholder = { Text(stringResource(R.string.auto_tunnel_add_manual_placeholder)) },
-                    singleLine = true,
-                    isError = ssidError != null,
-                    supportingText =
-                        when {
-                            ssidError != null -> {
-                                { Text(ssidError.orEmpty()) }
-                            }
-
-                            hasTrustedConflict -> {
-                                {
-                                    Text(
-                                        text = stringResource(R.string.auto_tunnel_mapping_dialog_trusted_conflict),
-                                        color = LocalStatusColors.current.warning,
-                                    )
-                                }
-                            }
-
-                            else -> {
-                                null
-                            }
+            Text(
+                text =
+                    stringResource(
+                        if (isEditing) {
+                            R.string.auto_tunnel_mapping_dialog_edit_title
+                        } else {
+                            R.string.auto_tunnel_mapping_dialog_add_title
                         },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = stringResource(R.string.auto_tunnel_mapping_dialog_target_label),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (savedNetworks.isEmpty()) {
-                    Text(
-                        text = stringResource(R.string.auto_tunnel_mapping_dialog_no_networks),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                } else {
-                    Column(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 240.dp)
-                                .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        savedNetworks.forEach { network ->
-                            val selected = network.id == selectedNetworkId
-                            Row(
-                                modifier =
-                                    Modifier
-                                        .fillMaxWidth()
-                                        .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                        .selectable(
-                                            selected = selected,
-                                            onClick = { selectedNetworkId = network.id },
-                                            role = Role.RadioButton,
-                                        ).padding(vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            ) {
-                                RadioButton(selected = selected, onClick = null)
+                    ),
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            OutlinedTextField(
+                value = ssidInput,
+                onValueChange = { next ->
+                    ssidInput = next
+                    if (ssidError != null) {
+                        ssidError = if (normalizeWifiSsid(next) == null) invalidError else null
+                    }
+                },
+                enabled = !isEditing,
+                label = { Text(stringResource(R.string.auto_tunnel_add_manual_label)) },
+                placeholder = { Text(stringResource(R.string.auto_tunnel_add_manual_placeholder)) },
+                singleLine = true,
+                isError = ssidError != null,
+                supportingText =
+                    when {
+                        ssidError != null -> {
+                            { Text(ssidError.orEmpty()) }
+                        }
+
+                        hasTrustedConflict -> {
+                            {
                                 Text(
-                                    text = network.config.networkName,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    text = stringResource(R.string.auto_tunnel_mapping_dialog_trusted_conflict),
+                                    color = LocalStatusColors.current.warning,
                                 )
                             }
                         }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(stringResource(R.string.common_cancel))
-                    }
-                    TextButton(
-                        enabled = savedNetworks.isNotEmpty() && selectedNetworkId != null,
-                        onClick = {
-                            val validSsid = normalizeWifiSsid(ssidInput)
-                            val targetId = selectedNetworkId
-                            if (validSsid == null) {
-                                ssidError = invalidError
-                            } else if (targetId != null) {
-                                onConfirm(validSsid, targetId)
-                            }
-                        },
-                    ) {
-                        Text(stringResource(R.string.common_ok))
-                    }
-                }
-            }
-        }
-    }
-}
 
-@Composable
-private fun TransportTargetPickerDialog(
-    title: String,
-    savedNetworks: List<SavedNetwork>,
-    selectedNetworkId: String?,
-    onSelect: (String?) -> Unit,
-    onDismiss: () -> Unit,
-) {
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            modifier =
-                Modifier
-                    .padding(horizontal = 24.dp)
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+                        else -> {
+                            null
+                        }
+                    },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = stringResource(R.string.auto_tunnel_mapping_dialog_target_label),
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (savedNetworks.isEmpty()) {
                 Text(
-                    text = title,
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = stringResource(R.string.auto_tunnel_mapping_dialog_no_networks),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+            } else {
                 Column(
                     modifier =
                         Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 320.dp)
+                            .heightIn(max = 240.dp)
                             .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    val allSelected = selectedNetworkId.isNullOrBlank()
-                    Row(
-                        modifier =
-                            Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                                .selectable(
-                                    selected = allSelected,
-                                    onClick = { onSelect(null) },
-                                    role = Role.RadioButton,
-                                ).padding(vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        RadioButton(selected = allSelected, onClick = null)
-                        Text(
-                            text = stringResource(R.string.auto_tunnel_target_all_enabled),
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
                     savedNetworks.forEach { network ->
                         val selected = network.id == selectedNetworkId
                         Row(
@@ -1636,7 +1506,7 @@ private fun TransportTargetPickerDialog(
                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .selectable(
                                         selected = selected,
-                                        onClick = { onSelect(network.id) },
+                                        onClick = { selectedNetworkId = network.id },
                                         role = Role.RadioButton,
                                     ).padding(vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -1653,14 +1523,114 @@ private fun TransportTargetPickerDialog(
                         }
                     }
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+                TextButton(
+                    enabled = savedNetworks.isNotEmpty() && selectedNetworkId != null,
+                    onClick = {
+                        val validSsid = normalizeWifiSsid(ssidInput)
+                        val targetId = selectedNetworkId
+                        if (validSsid == null) {
+                            ssidError = invalidError
+                        } else if (targetId != null) {
+                            onConfirm(validSsid, targetId)
+                        }
+                    },
                 ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(stringResource(R.string.common_cancel))
+                    Text(stringResource(R.string.common_ok))
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TransportTargetPickerDialog(
+    title: String,
+    savedNetworks: List<SavedNetwork>,
+    selectedNetworkId: String?,
+    onSelect: (String?) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AppDialogSurface(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            Column(
+                modifier =
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val allSelected = selectedNetworkId.isNullOrBlank()
+                Row(
+                    modifier =
+                        Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                            .selectable(
+                                selected = allSelected,
+                                onClick = { onSelect(null) },
+                                role = Role.RadioButton,
+                            ).padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    RadioButton(selected = allSelected, onClick = null)
+                    Text(
+                        text = stringResource(R.string.auto_tunnel_target_all_enabled),
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                savedNetworks.forEach { network ->
+                    val selected = network.id == selectedNetworkId
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                .selectable(
+                                    selected = selected,
+                                    onClick = { onSelect(network.id) },
+                                    role = Role.RadioButton,
+                                ).padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        RadioButton(selected = selected, onClick = null)
+                        Text(
+                            text = network.config.networkName,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.common_cancel))
                 }
             }
         }
@@ -2161,88 +2131,74 @@ private fun AddTrustedWifiDialog(
     var errorMessage by remember { mutableStateOf<String?>(null) }
     val wildcardHint = if (useWildcards) stringResource(R.string.auto_tunnel_add_manual_wildcard_hint) else null
 
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation = 6.dp,
-            modifier =
-                Modifier
-                    .padding(horizontal = 24.dp)
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp),
+    AppDialogSurface(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                Text(
-                    text = stringResource(R.string.auto_tunnel_add_manual_title),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                OutlinedTextField(
-                    value = value,
-                    onValueChange = { next ->
-                        value = next
-                        if (errorMessage != null) {
-                            errorMessage = validator(next)
+            Text(
+                text = stringResource(R.string.auto_tunnel_add_manual_title),
+                style = MaterialTheme.typography.headlineSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            OutlinedTextField(
+                value = value,
+                onValueChange = { next ->
+                    value = next
+                    if (errorMessage != null) {
+                        errorMessage = validator(next)
+                    }
+                },
+                label = { Text(stringResource(R.string.auto_tunnel_add_manual_label)) },
+                placeholder = {
+                    Text(
+                        stringResource(
+                            if (useWildcards) {
+                                R.string.auto_tunnel_add_manual_placeholder_wildcard
+                            } else {
+                                R.string.auto_tunnel_add_manual_placeholder
+                            },
+                        ),
+                    )
+                },
+                singleLine = true,
+                isError = errorMessage != null,
+                supportingText =
+                    when {
+                        errorMessage != null -> {
+                            { Text(errorMessage.orEmpty()) }
+                        }
+
+                        wildcardHint != null -> {
+                            { Text(wildcardHint) }
+                        }
+
+                        else -> {
+                            null
                         }
                     },
-                    label = { Text(stringResource(R.string.auto_tunnel_add_manual_label)) },
-                    placeholder = {
-                        Text(
-                            stringResource(
-                                if (useWildcards) {
-                                    R.string.auto_tunnel_add_manual_placeholder_wildcard
-                                } else {
-                                    R.string.auto_tunnel_add_manual_placeholder
-                                },
-                            ),
-                        )
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                TextButton(onClick = onDismiss) {
+                    Text(stringResource(R.string.common_cancel))
+                }
+                TextButton(
+                    onClick = {
+                        val err = validator(value)
+                        if (err != null) {
+                            errorMessage = err
+                        } else {
+                            onConfirm(value)
+                            onDismiss()
+                        }
                     },
-                    singleLine = true,
-                    isError = errorMessage != null,
-                    supportingText =
-                        when {
-                            errorMessage != null -> {
-                                { Text(errorMessage.orEmpty()) }
-                            }
-
-                            wildcardHint != null -> {
-                                { Text(wildcardHint) }
-                            }
-
-                            else -> {
-                                null
-                            }
-                        },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(stringResource(R.string.common_cancel))
-                    }
-                    TextButton(
-                        onClick = {
-                            val err = validator(value)
-                            if (err != null) {
-                                errorMessage = err
-                            } else {
-                                onConfirm(value)
-                                onDismiss()
-                            }
-                        },
-                    ) {
-                        Text(stringResource(R.string.common_ok))
-                    }
+                    Text(stringResource(R.string.common_ok))
                 }
             }
         }

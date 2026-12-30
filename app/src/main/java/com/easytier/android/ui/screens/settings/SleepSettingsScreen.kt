@@ -1,6 +1,5 @@
 package com.easytier.android.ui.screens.settings
 
-import android.app.TimePickerDialog
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -35,7 +34,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -46,6 +44,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.R
 import com.easytier.android.core.vpn.formatMinutesOfDay
 import com.easytier.android.ui.components.AppSnackbarHost
+import com.easytier.android.ui.components.AppTimePickerDialog
 import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.GroupedSection
 import com.easytier.android.ui.components.RadioChoiceDialog
@@ -63,6 +62,13 @@ private val IDLE_SLEEP_OPTIONS =
         "30" to R.string.idle_sleep_30m,
         "60" to R.string.idle_sleep_60m,
     )
+
+private data class SleepTimePickerRequest(
+    val title: String,
+    val initialHour: Int,
+    val initialMinute: Int,
+    val onPicked: (Int, Int) -> Unit,
+)
 
 /** 休眠设置页：配置无流量自动休眠时长、生效时段与豁免条件。 */
 @Composable
@@ -102,13 +108,15 @@ internal fun SleepSettingsContent(
     onBack: () -> Unit,
     onShowTimePicker: ((initialHour: Int, initialMinute: Int, onPicked: (Int, Int) -> Unit) -> Unit)? = null,
 ) {
-    val context = LocalContext.current
     val haptics = rememberHaptics()
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val sameTimeErrorMessage = stringResource(R.string.settings_sleep_schedule_same_time_error)
+    val startTimePickerTitle = stringResource(R.string.settings_sleep_schedule_start_title)
+    val endTimePickerTitle = stringResource(R.string.settings_sleep_schedule_end_title)
 
     var showIdleSleepDialog by remember { mutableStateOf(false) }
+    var pendingTimePicker by remember { mutableStateOf<SleepTimePickerRequest?>(null) }
 
     val idleSleepLabel =
         IDLE_SLEEP_OPTIONS
@@ -120,16 +128,24 @@ internal fun SleepSettingsContent(
     val enabled = idleSleepMinutes > 0
     val hasInvalidScheduleWindow = sleepScheduleStartMinutes == sleepScheduleEndMinutes
 
-    val openTimePicker: (Int, Int, (Int, Int) -> Unit) -> Unit =
-        onShowTimePicker ?: { initialHour, initialMinute, onPicked ->
-            TimePickerDialog(
-                context,
-                { _, hour, minute -> onPicked(hour, minute) },
-                initialHour,
-                initialMinute,
-                true,
-            ).show()
+    fun openTimePicker(
+        title: String,
+        initialHour: Int,
+        initialMinute: Int,
+        onPicked: (Int, Int) -> Unit,
+    ) {
+        if (onShowTimePicker != null) {
+            onShowTimePicker(initialHour, initialMinute, onPicked)
+        } else {
+            pendingTimePicker =
+                SleepTimePickerRequest(
+                    title = title,
+                    initialHour = initialHour,
+                    initialMinute = initialMinute,
+                    onPicked = onPicked,
+                )
         }
+    }
 
     fun showSameTimeError() {
         haptics.reject()
@@ -213,8 +229,9 @@ internal fun SleepSettingsContent(
                                     monospaceValue = true,
                                     onClick = {
                                         openTimePicker(
-                                            sleepScheduleStartMinutes / 60,
-                                            sleepScheduleStartMinutes % 60,
+                                            title = startTimePickerTitle,
+                                            initialHour = sleepScheduleStartMinutes / 60,
+                                            initialMinute = sleepScheduleStartMinutes % 60,
                                         ) { hour, minute ->
                                             val pickedMinutes = hour * 60 + minute
                                             if (pickedMinutes == sleepScheduleEndMinutes) {
@@ -234,8 +251,9 @@ internal fun SleepSettingsContent(
                                     monospaceValue = true,
                                     onClick = {
                                         openTimePicker(
-                                            sleepScheduleEndMinutes / 60,
-                                            sleepScheduleEndMinutes % 60,
+                                            title = endTimePickerTitle,
+                                            initialHour = sleepScheduleEndMinutes / 60,
+                                            initialMinute = sleepScheduleEndMinutes % 60,
                                         ) { hour, minute ->
                                             val pickedMinutes = hour * 60 + minute
                                             if (pickedMinutes == sleepScheduleStartMinutes) {
@@ -316,6 +334,20 @@ internal fun SleepSettingsContent(
             },
             onDismiss = { showIdleSleepDialog = false },
             showCancelButton = true,
+        )
+    }
+
+    val timePickerRequest = pendingTimePicker
+    if (timePickerRequest != null) {
+        AppTimePickerDialog(
+            title = timePickerRequest.title,
+            initialHour = timePickerRequest.initialHour,
+            initialMinute = timePickerRequest.initialMinute,
+            onConfirm = { hour, minute ->
+                pendingTimePicker = null
+                timePickerRequest.onPicked(hour, minute)
+            },
+            onDismiss = { pendingTimePicker = null },
         )
     }
 }

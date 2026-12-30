@@ -53,6 +53,9 @@
     <string name="common_search">搜索</string>
     <string name="common_clear">清空</string>
     <string name="common_undo">撤销</string>
+    <string name="time_picker_title">选择时间</string>
+    <string name="time_picker_switch_to_input">切换到键盘输入</string>
+    <string name="time_picker_switch_to_clock">切换到时钟选择</string>
     <string name="common_logo_cd">EasyTier Logo</string>
     <string name="list_add_title">添加%1$s</string>
     <string name="list_edit_title">编辑%1$s</string>
@@ -675,7 +678,9 @@
     <string name="settings_sleep_schedule_on_subtitle">%1$s – %2$s</string>
     <string name="settings_sleep_schedule_off_subtitle">全天生效</string>
     <string name="settings_sleep_schedule_start">开始</string>
+    <string name="settings_sleep_schedule_start_title">选择开始时间</string>
     <string name="settings_sleep_schedule_end">结束</string>
+    <string name="settings_sleep_schedule_end_title">选择结束时间</string>
     <string name="settings_sleep_schedule_same_time_error">开始与结束时间不能相同。如需全天生效，请关闭「仅在时段内生效」。</string>
     <string name="settings_sleep_schedule_invalid_notice">当前开始与结束时间相同，定时休眠未生效。请选择不同的时间，或关闭「仅在时段内生效」以全天生效。</string>
     <string name="settings_keep_awake_charging">充电时不休眠</string>
