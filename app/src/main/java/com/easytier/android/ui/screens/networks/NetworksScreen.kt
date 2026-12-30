@@ -175,8 +175,8 @@ import com.easytier.android.ui.screens.toml.suggestUniqueNetworkName
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
 import com.easytier.android.util.hasCameraHardware
-import com.easytier.android.util.isTelevisionDevice
 import com.easytier.android.util.launchOpenDocumentSafely
+import com.easytier.android.util.rememberIsTelevisionDevice
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1324,6 +1324,7 @@ internal fun NetworksScreenContent(
     val listState = rememberLazyListState()
     val keyboard = LocalSoftwareKeyboardController.current
     val haptics = rememberHaptics()
+    val isTelevision = rememberIsTelevisionDevice()
     val density = LocalDensity.current
     val defaultRowHeightPx = remember(density) { with(density) { 68.dp.roundToPx() } }
     val showInlineSearchBar = hasSavedNetworks && !isSelectionMode && (searchActive || searchQuery.isNotEmpty())
@@ -1886,6 +1887,7 @@ internal fun NetworksScreenContent(
                                         dragHandleModifier = dragHandleModifier,
                                         onMoveUp = onMoveUp,
                                         onMoveDown = onMoveDown,
+                                        isTelevisionDevice = isTelevision,
                                     )
                                 }
                             }
@@ -2555,6 +2557,7 @@ internal fun NetworkRow(
     dragHandleModifier: Modifier = Modifier,
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
+    isTelevisionDevice: Boolean = rememberIsTelevisionDevice(),
 ) {
     val statusColors = LocalStatusColors.current
     val haptics = rememberHaptics()
@@ -2627,8 +2630,7 @@ internal fun NetworkRow(
 
     val currentOnDelete by rememberUpdatedState(onDelete)
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
-    val swipeGesturesEnabled = !isSelectionMode && !isTelevisionDevice(context)
+    val swipeGesturesEnabled = !isSelectionMode && !isTelevisionDevice
     // 左滑越过阈值触发删除确认后立即 reset，松手自动回弹到 Settled
     val dismissState = rememberSwipeToDismissBoxState()
     LaunchedEffect(dismissState) {
