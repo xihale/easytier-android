@@ -585,8 +585,13 @@ internal class AutoTunnelCoordinator(
                 val hasMappedTarget =
                     ssid != null && !config.wifiSsidNetworkMappings[ssid].isNullOrBlank()
                 ssid != null &&
-                    !isTrustedWifiSsid(ssid, config.trustedWifiSsids, config.useWildcards) &&
-                    (hasMappedTarget || config.connectOnUntrustedWifi)
+                    (
+                        hasMappedTarget ||
+                            (
+                                !isTrustedWifiSsid(ssid, config.trustedWifiSsids, config.useWildcards) &&
+                                    config.connectOnUntrustedWifi
+                            )
+                    )
             }
 
             NetworkTransport.CELLULAR -> {

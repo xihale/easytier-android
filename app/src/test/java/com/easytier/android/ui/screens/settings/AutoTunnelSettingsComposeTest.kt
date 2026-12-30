@@ -356,4 +356,123 @@ class AutoTunnelSettingsComposeTest {
         composeRule.onNodeWithText("Mobile Relay").performClick()
         assertEquals("net-mobile", selectedMobileNetworkId)
     }
+
+    @Test
+    fun `mapped connected wifi shows mapped badge, target subtitle, and requires confirmation before trusting`() {
+        val trustedCalls = mutableListOf<String>()
+        val networks =
+            listOf(
+                SavedNetwork(id = "net-work", config = NetworkConfig(networkName = "WorkVPN"), enabled = true),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings =
+                        AppSettings(
+                            autoTunnelEnabled = true,
+                            autoTunnelUseWildcards = true,
+                            trustedWifiSsids = setOf("Office-*"),
+                            wifiSsidNetworkMappings = mapOf("Office-Guest" to "net-work"),
+                        ),
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = "Office-Guest",
+                    savedNetworks = networks,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onTrustSsid = { trustedCalls.add(it) },
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUseWildcards = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        // Status card shows Mapped badge and target subtitle instead of Untrusted or Trusted.
+        composeRule.onNodeWithText("Mapped").assertIsDisplayed()
+        composeRule.onNodeWithText("Routes to WorkVPN").assertIsDisplayed()
+        composeRule.onNodeWithText("Untrusted").assertDoesNotExist()
+        composeRule.onNodeWithText("Trusted").assertDoesNotExist()
+        composeRule
+            .onNodeWithText("Connected now · Matches Office-Guest · VPN stays off")
+            .assertDoesNotExist()
+
+        // Tapping Add to trusted opens confirmation dialog and does not trust until confirmed.
+        composeRule.onNodeWithText("Add to trusted").performClick()
+        composeRule.onNodeWithText("Trust this Wi-Fi instead?").assertIsDisplayed()
+        composeRule
+            .onNodeWithText(
+                "\"Office-Guest\" is currently mapped to \"WorkVPN\". Adding it to Trusted Wi-Fi will remove that mapping and keep the VPN off on this network.",
+            ).assertIsDisplayed()
+        assertTrue(trustedCalls.isEmpty())
+
+        // Canceling dismisses without trusting.
+        composeRule.onNodeWithText("Cancel").performClick()
+        composeRule.onNodeWithText("Trust this Wi-Fi instead?").assertDoesNotExist()
+        assertTrue(trustedCalls.isEmpty())
+
+        // Confirming calls onTrustSsid with the mapped SSID.
+        composeRule.onNodeWithText("Add to trusted").performClick()
+        composeRule.onNodeWithText("Trust & remove mapping").performClick()
+        assertEquals(listOf("Office-Guest"), trustedCalls)
+    }
+
+    @Test
+    fun `wifi mapping dialog shows wildcard precedence note when wildcard trusted rule matches`() {
+        val savedMappings = mutableListOf<Pair<String, String>>()
+        val networks =
+            listOf(
+                SavedNetwork(id = "net-work", config = NetworkConfig(networkName = "WorkVPN"), enabled = true),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings =
+                        AppSettings(
+                            autoTunnelEnabled = true,
+                            autoTunnelUseWildcards = true,
+                            trustedWifiSsids = setOf("Office-*", "!Office-Lab"),
+                        ),
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = null,
+                    savedNetworks = networks,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onSaveWifiMapping = { ssid, networkId -> savedMappings.add(ssid to networkId) },
+                    onToggleUseWildcards = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Add mapping").performScrollTo().performClick()
+        composeRule.onNodeWithText("Wi-Fi name (SSID)").performTextInput("Office-Guest")
+        composeRule
+            .onNodeWithText("Matches trusted wildcard rule \"Office-*\". This explicit mapping will take precedence.")
+            .assertIsDisplayed()
+        composeRule.onNodeWithText("OK").performClick()
+        assertEquals(listOf("Office-Guest" to "net-work"), savedMappings)
+    }
 }

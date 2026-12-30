@@ -94,6 +94,7 @@ import com.easytier.android.core.vpn.WifiSsidHelper
 import com.easytier.android.core.vpn.isExclusionWifiRule
 import com.easytier.android.core.vpn.isTrustedWifiSsid
 import com.easytier.android.core.vpn.matchesTrustedWifiRule
+import com.easytier.android.core.vpn.matchingTrustedWifiRule
 import com.easytier.android.core.vpn.normalizeWifiSsid
 import com.easytier.android.core.vpn.resolveAutoTunnelReadiness
 import com.easytier.android.data.model.SavedNetwork
@@ -402,9 +403,13 @@ internal fun AutoTunnelSettingsScreen(
         onTrustSsid = { rawSsid ->
             val normalized = normalizeWifiSsid(rawSsid)
             if (normalized != null) {
+                val hasSavedMapping = !settings.wifiSsidNetworkMappings[normalized].isNullOrBlank()
                 if (
-                    isTrustedWifiSsid(normalized, settings.trustedWifiSsids, settings.autoTunnelUseWildcards) ||
-                    normalized in settings.trustedWifiSsids
+                    !hasSavedMapping &&
+                    (
+                        isTrustedWifiSsid(normalized, settings.trustedWifiSsids, settings.autoTunnelUseWildcards) ||
+                            normalized in settings.trustedWifiSsids
+                    )
                 ) {
                     showMessage(resources.getString(R.string.auto_tunnel_snackbar_already_trusted, normalized))
                 } else {
@@ -449,6 +454,11 @@ internal fun AutoTunnelSettingsScreen(
                                     when {
                                         ssid == null -> {
                                             showMessage(resources.getString(R.string.auto_tunnel_snackbar_no_wifi))
+                                        }
+
+                                        !settings.wifiSsidNetworkMappings[ssid].isNullOrBlank() -> {
+                                            vm.addTrustedWifiSsid(ssid)
+                                            showMessage(resources.getString(R.string.auto_tunnel_snackbar_added, ssid))
                                         }
 
                                         isTrustedWifiSsid(ssid, settings.trustedWifiSsids, settings.autoTunnelUseWildcards) ||
@@ -631,6 +641,7 @@ internal fun AutoTunnelSettingsContent(
     var showAddManualDialog by remember { mutableStateOf(false) }
     var showStopDelayDialog by remember { mutableStateOf(false) }
     var mappingDialogState by remember { mutableStateOf<WifiMappingDialogState?>(null) }
+    var pendingTrustMappedSsid by remember { mutableStateOf<String?>(null) }
     var activeTransportPicker by remember { mutableStateOf<TransportTargetPickerKind?>(null) }
 
     LaunchedEffect(pendingMapSsid) {
@@ -660,13 +671,19 @@ internal fun AutoTunnelSettingsContent(
         }
 
     val activeTrustedWifiSsid =
-        remember(currentWifiSsid, settings.trustedWifiSsids, settings.autoTunnelUseWildcards) {
+        remember(
+            currentWifiSsid,
+            settings.trustedWifiSsids,
+            settings.wifiSsidNetworkMappings,
+            settings.autoTunnelUseWildcards,
+        ) {
             currentWifiSsid?.takeIf { ssid ->
-                isTrustedWifiSsid(
-                    ssid = ssid,
-                    rules = settings.trustedWifiSsids,
-                    useWildcards = settings.autoTunnelUseWildcards,
-                )
+                settings.wifiSsidNetworkMappings[ssid].isNullOrBlank() &&
+                    isTrustedWifiSsid(
+                        ssid = ssid,
+                        rules = settings.trustedWifiSsids,
+                        useWildcards = settings.autoTunnelUseWildcards,
+                    )
             }
         }
 
@@ -750,8 +767,17 @@ internal fun AutoTunnelSettingsContent(
                 networkState = networkState,
                 permissionState = permissionState,
                 trustedWifiSsids = settings.trustedWifiSsids,
+                wifiSsidNetworkMappings = settings.wifiSsidNetworkMappings,
+                savedNetworks = savedNetworks,
                 useWildcards = settings.autoTunnelUseWildcards,
-                onTrustSsid = onTrustSsid,
+                onTrustSsid = { ssid ->
+                    val normalized = normalizeWifiSsid(ssid)
+                    if (normalized != null && !settings.wifiSsidNetworkMappings[normalized].isNullOrBlank()) {
+                        pendingTrustMappedSsid = normalized
+                    } else {
+                        onTrustSsid(ssid)
+                    }
+                },
                 onCopySsid = onCopySsid,
                 onRequestLocationPermission = onRequestLocationPermission,
                 onOpenLocationSettings = onOpenLocationSettings,
@@ -1230,11 +1256,26 @@ internal fun AutoTunnelSettingsContent(
             isEditing = dialogState.isEditing,
             savedNetworks = savedNetworks,
             trustedWifiSsids = settings.trustedWifiSsids,
+            useWildcards = settings.autoTunnelUseWildcards,
             onConfirm = { ssid, networkId ->
                 onSaveWifiMapping(ssid, networkId)
                 mappingDialogState = null
             },
             onDismiss = { mappingDialogState = null },
+        )
+    }
+
+    pendingTrustMappedSsid?.let { ssid ->
+        val mappedNetworkId = settings.wifiSsidNetworkMappings[ssid]?.trim()?.takeIf { it.isNotEmpty() }
+        val targetNetworkName = mappedNetworkId?.let { networksById[it]?.config?.networkName }
+        TrustMappedWifiConfirmDialog(
+            ssid = ssid,
+            targetNetworkName = targetNetworkName,
+            onConfirm = {
+                pendingTrustMappedSsid = null
+                onTrustSsid(ssid)
+            },
+            onDismiss = { pendingTrustMappedSsid = null },
         )
     }
 
@@ -1413,6 +1454,7 @@ private fun WifiMappingDialog(
     isEditing: Boolean,
     savedNetworks: List<SavedNetwork>,
     trustedWifiSsids: Set<String>,
+    useWildcards: Boolean = false,
     onConfirm: (ssid: String, networkId: String) -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -1427,6 +1469,14 @@ private fun WifiMappingDialog(
     val invalidError = stringResource(R.string.auto_tunnel_add_manual_invalid)
     val normalizedSsid = normalizeWifiSsid(ssidInput)
     val hasTrustedConflict = normalizedSsid != null && normalizedSsid in trustedWifiSsids
+    val matchingWildcardTrustedRule =
+        remember(normalizedSsid, hasTrustedConflict, trustedWifiSsids, useWildcards) {
+            if (normalizedSsid != null && !hasTrustedConflict && useWildcards) {
+                matchingTrustedWifiRule(normalizedSsid, trustedWifiSsids, useWildcards = true)
+            } else {
+                null
+            }
+        }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -1482,6 +1532,19 @@ private fun WifiMappingDialog(
                                     Text(
                                         text = stringResource(R.string.auto_tunnel_mapping_dialog_trusted_conflict),
                                         color = LocalStatusColors.current.warning,
+                                    )
+                                }
+                            }
+
+                            matchingWildcardTrustedRule != null -> {
+                                {
+                                    Text(
+                                        text =
+                                            stringResource(
+                                                R.string.auto_tunnel_mapping_dialog_wildcard_override,
+                                                matchingWildcardTrustedRule,
+                                            ),
+                                        color = MaterialTheme.colorScheme.primary,
                                     )
                                 }
                             }
@@ -1668,10 +1731,69 @@ private fun TransportTargetPickerDialog(
 }
 
 @Composable
+private fun TrustMappedWifiConfirmDialog(
+    ssid: String,
+    targetNetworkName: String?,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            tonalElevation = 6.dp,
+            modifier =
+                Modifier
+                    .padding(horizontal = 24.dp)
+                    .fillMaxWidth()
+                    .widthIn(max = 560.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(
+                    text = stringResource(R.string.auto_tunnel_trust_mapped_dialog_title),
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text =
+                        if (targetNetworkName != null) {
+                            stringResource(R.string.auto_tunnel_trust_mapped_dialog_message, ssid, targetNetworkName)
+                        } else {
+                            stringResource(R.string.auto_tunnel_trust_mapped_dialog_message_missing, ssid)
+                        },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.common_cancel))
+                    }
+                    TextButton(onClick = onConfirm) {
+                        Text(stringResource(R.string.auto_tunnel_trust_mapped_dialog_confirm))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AutoTunnelNetworkStatusCard(
     networkState: AutoTunnelNetworkState,
     permissionState: WifiLocationPermissionState,
     trustedWifiSsids: Set<String>,
+    wifiSsidNetworkMappings: Map<String, String> = emptyMap(),
+    savedNetworks: List<SavedNetwork> = emptyList(),
     useWildcards: Boolean = false,
     onTrustSsid: (String) -> Unit,
     onCopySsid: (String) -> Unit,
@@ -1681,9 +1803,22 @@ private fun AutoTunnelNetworkStatusCard(
     val statusColors = LocalStatusColors.current
     val isWifi = networkState.transport == NetworkTransport.WIFI
     val displaySsid = networkState.normalizedSsid
+    val mappedNetworkId =
+        remember(isWifi, displaySsid, wifiSsidNetworkMappings) {
+            if (isWifi && displaySsid != null) {
+                wifiSsidNetworkMappings[displaySsid]?.trim()?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+        }
+    val isMapped = mappedNetworkId != null
+    val mappedNetworkName =
+        remember(mappedNetworkId, savedNetworks) {
+            mappedNetworkId?.let { id -> savedNetworks.firstOrNull { it.id == id }?.config?.networkName }
+        }
     val isTrusted =
-        remember(isWifi, displaySsid, trustedWifiSsids, useWildcards) {
-            isWifi && displaySsid != null && isTrustedWifiSsid(displaySsid, trustedWifiSsids, useWildcards)
+        remember(isWifi, displaySsid, isMapped, trustedWifiSsids, useWildcards) {
+            isWifi && displaySsid != null && !isMapped && isTrustedWifiSsid(displaySsid, trustedWifiSsids, useWildcards)
         }
     val needsSetup = isWifi && !permissionState.isReady
 
@@ -1740,6 +1875,16 @@ private fun AutoTunnelNetworkStatusCard(
 
             isWifi && permissionState == WifiLocationPermissionState.FOREGROUND_ONLY -> {
                 stringResource(R.string.auto_tunnel_status_ssid_fg_only) to false
+            }
+
+            isMapped -> {
+                val mappedSubtitle =
+                    if (mappedNetworkName != null) {
+                        stringResource(R.string.auto_tunnel_status_mapped_target, mappedNetworkName)
+                    } else {
+                        stringResource(R.string.auto_tunnel_wifi_mapping_network_missing)
+                    }
+                mappedSubtitle to false
             }
 
             else -> {
@@ -1804,32 +1949,41 @@ private fun AutoTunnelNetworkStatusCard(
                     }
                 }
                 if (isWifi && displaySsid != null) {
+                    val (badgeContainerColor, badgeContentColor, badgeTextRes) =
+                        when {
+                            isMapped -> {
+                                Triple(
+                                    MaterialTheme.colorScheme.primaryContainer,
+                                    MaterialTheme.colorScheme.onPrimaryContainer,
+                                    R.string.auto_tunnel_status_badge_mapped,
+                                )
+                            }
+
+                            isTrusted -> {
+                                Triple(
+                                    statusColors.successContainer,
+                                    statusColors.onSuccessContainer,
+                                    R.string.auto_tunnel_status_badge_trusted,
+                                )
+                            }
+
+                            else -> {
+                                Triple(
+                                    statusColors.warningContainer,
+                                    statusColors.onWarningContainer,
+                                    R.string.auto_tunnel_status_badge_untrusted,
+                                )
+                            }
+                        }
                     Surface(
                         shape = CircleShape,
-                        color =
-                            if (isTrusted) {
-                                statusColors.successContainer
-                            } else {
-                                statusColors.warningContainer
-                            },
+                        color = badgeContainerColor,
                         tonalElevation = 0.dp,
                     ) {
                         Text(
-                            text =
-                                stringResource(
-                                    if (isTrusted) {
-                                        R.string.auto_tunnel_status_badge_trusted
-                                    } else {
-                                        R.string.auto_tunnel_status_badge_untrusted
-                                    },
-                                ),
+                            text = stringResource(badgeTextRes),
                             style = MaterialTheme.typography.labelMedium,
-                            color =
-                                if (isTrusted) {
-                                    statusColors.onSuccessContainer
-                                } else {
-                                    statusColors.onWarningContainer
-                                },
+                            color = badgeContentColor,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
                         )
                     }
