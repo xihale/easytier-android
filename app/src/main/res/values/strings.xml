@@ -1394,20 +1394,32 @@
     <string name="backup_tab_create">创建备份</string>
     <string name="backup_tab_restore">恢复备份</string>
     <string name="backup_included_title">备份包含内容</string>
-    <string name="backup_included_networks_protected">%1$d 个已保存网络（密钥已加密保护）</string>
-    <string name="backup_included_networks_unencrypted">%1$d 个已保存网络（包含明文密钥）</string>
-    <string name="backup_included_networks_plain">%1$d 个已保存网络</string>
-    <string name="backup_included_auto_tunnel">自动隧道与 %1$d 个受信任 Wi-Fi</string>
-    <string name="backup_included_split_tunnel_exclude">分应用代理（%1$d 个排除应用）</string>
-    <string name="backup_included_split_tunnel_include">分应用代理（%1$d 个仅代理应用）</string>
+    <plurals name="backup_included_networks_protected">
+        <item quantity="other">%1$d 个已保存网络（密钥已加密保护）</item>
+    </plurals>
+    <plurals name="backup_included_networks_unencrypted">
+        <item quantity="other">%1$d 个已保存网络（包含明文密钥）</item>
+    </plurals>
+    <plurals name="backup_included_networks_plain">
+        <item quantity="other">%1$d 个已保存网络</item>
+    </plurals>
+    <plurals name="backup_included_auto_tunnel">
+        <item quantity="other">自动隧道与 %1$d 个受信任 Wi-Fi</item>
+    </plurals>
+    <plurals name="backup_included_split_tunnel_exclude">
+        <item quantity="other">分应用代理（%1$d 个排除应用）</item>
+    </plurals>
+    <plurals name="backup_included_split_tunnel_include">
+        <item quantity="other">分应用代理（%1$d 个仅代理应用）</item>
+    </plurals>
     <string name="backup_included_split_tunnel_off">分应用代理（未开启）</string>
     <string name="backup_included_preferences">DNS、自定义 Hosts 与应用偏好</string>
     <string name="backup_encrypt_title">使用密码加密</string>
-    <string name="backup_encrypt_subtitle">AES-256-GCM 认证加密归档（.etbackup）</string>
+    <string name="backup_encrypt_subtitle">使用密码加密保护的备份文件（.etbackup）</string>
     <string name="backup_passphrase_label">密码</string>
     <string name="backup_confirm_passphrase_label">确认密码</string>
     <string name="backup_cd_toggle_passphrase">切换密码可见性</string>
-    <string name="backup_unencrypted_secret_warning">警告：当前已保存网络包含 network_secret 密钥。关闭加密后，密钥将以明文保存在备份文件中，建议开启密码加密。</string>
+    <string name="backup_unencrypted_secret_warning">警告：当前已保存网络包含网络密钥。关闭加密后，密钥将以明文保存在备份文件中，建议开启密码加密。</string>
     <string name="backup_unencrypted_general_warning">未加密备份将以明文保存您的网络配置、Wi-Fi SSID 与偏好设置。</string>
     <string name="backup_action_save_encrypted">保存加密备份</string>
     <string name="backup_action_save_unencrypted">保存未加密备份</string>
@@ -1421,8 +1433,16 @@
     <string name="backup_selected_file_label">已选文件：%1$s</string>
     <string name="backup_action_unlock_preview">解锁并预览</string>
     <string name="backup_preview_title">备份内容预览</string>
-    <string name="backup_preview_networks">%1$d 个网络（%2$d 个已启用，恢复时自动生成新实例 ID）</string>
-    <string name="backup_preview_dns_hosts">DNS（%1$d 个上游）、自定义 Hosts（%2$d 条）与偏好设置</string>
+    <plurals name="backup_preview_networks">
+        <item quantity="other">%1$d 个网络（%2$d 个已启用，恢复时自动生成新实例 ID）</item>
+    </plurals>
+    <plurals name="backup_preview_dns_servers_part">
+        <item quantity="other">%1$d 个上游</item>
+    </plurals>
+    <plurals name="backup_preview_custom_hosts_part">
+        <item quantity="other">%1$d 条</item>
+    </plurals>
+    <string name="backup_preview_dns_hosts">DNS（%1$s）、自定义 Hosts（%2$s）与偏好设置</string>
     <string name="backup_restore_overwrite_warning_title">将替换全部本地数据</string>
     <string name="backup_restore_overwrite_warning_body">恢复备份会永久替换此设备上已保存的全部网络与可迁移设置，而不会与现有数据合并。</string>
     <string name="backup_restore_compare_networks">网络：%1$d 个本地 → %2$d 个备份</string>
@@ -1432,9 +1452,18 @@
     <string name="backup_restore_stop_service_notice">恢复前将自动停止当前运行中的 VPN 与自动隧道服务。</string>
     <string name="backup_action_confirm_restore">覆盖并恢复</string>
     <string name="backup_restore_success_title">备份恢复完成</string>
-    <string name="backup_restore_success_detail">已恢复 %1$d 个网络、%2$d 个受信任 Wi-Fi、%3$d 个分应用规则与全部可迁移偏好设置。</string>
+    <plurals name="backup_restore_success_networks_part">
+        <item quantity="other">%1$d 个网络</item>
+    </plurals>
+    <plurals name="backup_restore_success_wifi_part">
+        <item quantity="other">%1$d 个受信任 Wi-Fi</item>
+    </plurals>
+    <plurals name="backup_restore_success_split_apps_part">
+        <item quantity="other">%1$d 个分应用规则</item>
+    </plurals>
+    <string name="backup_restore_success_detail">已恢复 %1$s、%2$s、%3$s与全部可迁移偏好设置。</string>
     <string name="backup_err_auth_failed">密码错误或备份文件已损坏，未修改任何本地数据，请重试。</string>
-    <string name="backup_err_unsupported_version">备份文件版本（v%1$d）高于当前应用支持的版本，请先更新应用。</string>
+    <string name="backup_err_unsupported_version">此备份由更新版本的 EasyTier 创建（格式 v%1$d），请先更新应用。</string>
     <string name="backup_err_invalid_format">无效或已损坏的 .etbackup 备份文件。</string>
     <string name="backup_err_limit_exceeded">备份文件超过安全大小限制，已拒绝加载。</string>
     <string name="backup_err_security">检测到不安全的归档路径，已拒绝加载。</string>

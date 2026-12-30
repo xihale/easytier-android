@@ -1428,20 +1428,38 @@
     <string name="backup_tab_create">Create backup</string>
     <string name="backup_tab_restore">Restore backup</string>
     <string name="backup_included_title">Included in backup</string>
-    <string name="backup_included_networks_protected">%1$d saved networks (secrets protected)</string>
-    <string name="backup_included_networks_unencrypted">%1$d saved networks (plaintext secrets)</string>
-    <string name="backup_included_networks_plain">%1$d saved networks</string>
-    <string name="backup_included_auto_tunnel">Auto-tunneling &amp; %1$d trusted Wi-Fi</string>
-    <string name="backup_included_split_tunnel_exclude">Split tunneling (%1$d excluded apps)</string>
-    <string name="backup_included_split_tunnel_include">Split tunneling (%1$d included apps)</string>
+    <plurals name="backup_included_networks_protected">
+        <item quantity="one">%1$d saved network (secrets protected)</item>
+        <item quantity="other">%1$d saved networks (secrets protected)</item>
+    </plurals>
+    <plurals name="backup_included_networks_unencrypted">
+        <item quantity="one">%1$d saved network (plaintext secrets)</item>
+        <item quantity="other">%1$d saved networks (plaintext secrets)</item>
+    </plurals>
+    <plurals name="backup_included_networks_plain">
+        <item quantity="one">%1$d saved network</item>
+        <item quantity="other">%1$d saved networks</item>
+    </plurals>
+    <plurals name="backup_included_auto_tunnel">
+        <item quantity="one">Auto-tunneling &amp; %1$d trusted Wi-Fi network</item>
+        <item quantity="other">Auto-tunneling &amp; %1$d trusted Wi-Fi networks</item>
+    </plurals>
+    <plurals name="backup_included_split_tunnel_exclude">
+        <item quantity="one">Split tunneling (%1$d excluded app)</item>
+        <item quantity="other">Split tunneling (%1$d excluded apps)</item>
+    </plurals>
+    <plurals name="backup_included_split_tunnel_include">
+        <item quantity="one">Split tunneling (%1$d included app)</item>
+        <item quantity="other">Split tunneling (%1$d included apps)</item>
+    </plurals>
     <string name="backup_included_split_tunnel_off">Split tunneling (off)</string>
     <string name="backup_included_preferences">DNS, custom hosts &amp; preferences</string>
     <string name="backup_encrypt_title">Encrypt with password</string>
-    <string name="backup_encrypt_subtitle">AES-256-GCM authenticated archive (.etbackup)</string>
+    <string name="backup_encrypt_subtitle">Password-protected encrypted archive (.etbackup)</string>
     <string name="backup_passphrase_label">Passphrase</string>
     <string name="backup_confirm_passphrase_label">Confirm passphrase</string>
     <string name="backup_cd_toggle_passphrase">Toggle passphrase visibility</string>
-    <string name="backup_unencrypted_secret_warning">Warning: Your saved networks contain network_secret values. Disabling encryption stores secrets in plaintext on disk. Password encryption is strongly recommended.</string>
+    <string name="backup_unencrypted_secret_warning">Warning: Your saved networks contain network secrets. Turning off encryption saves them as readable text in the backup file. Password encryption is strongly recommended.</string>
     <string name="backup_unencrypted_general_warning">An unencrypted archive stores your network configs, Wi-Fi SSIDs, and preferences in plaintext.</string>
     <string name="backup_action_save_encrypted">Save encrypted backup</string>
     <string name="backup_action_save_unencrypted">Save unencrypted backup</string>
@@ -1455,8 +1473,19 @@
     <string name="backup_selected_file_label">Selected: %1$s</string>
     <string name="backup_action_unlock_preview">Unlock &amp; preview</string>
     <string name="backup_preview_title">Backup contents</string>
-    <string name="backup_preview_networks">%1$d networks (%2$d enabled, fresh instance IDs on restore)</string>
-    <string name="backup_preview_dns_hosts">DNS (%1$d servers), custom hosts (%2$d) &amp; preferences</string>
+    <plurals name="backup_preview_networks">
+        <item quantity="one">%1$d network (%2$d enabled, fresh instance ID on restore)</item>
+        <item quantity="other">%1$d networks (%2$d enabled, fresh instance IDs on restore)</item>
+    </plurals>
+    <plurals name="backup_preview_dns_servers_part">
+        <item quantity="one">%1$d server</item>
+        <item quantity="other">%1$d servers</item>
+    </plurals>
+    <plurals name="backup_preview_custom_hosts_part">
+        <item quantity="one">%1$d entry</item>
+        <item quantity="other">%1$d entries</item>
+    </plurals>
+    <string name="backup_preview_dns_hosts">DNS (%1$s), custom hosts (%2$s) &amp; preferences</string>
     <string name="backup_restore_overwrite_warning_title">Replaces all local data</string>
     <string name="backup_restore_overwrite_warning_body">Restoring permanently replaces all saved networks and portable settings on this device instead of merging them.</string>
     <string name="backup_restore_compare_networks">Networks: %1$d local → %2$d in backup</string>
@@ -1466,9 +1495,21 @@
     <string name="backup_restore_stop_service_notice">Active VPN and auto-tunnel services will stop before restoring.</string>
     <string name="backup_action_confirm_restore">Replace &amp; restore</string>
     <string name="backup_restore_success_title">Backup restored</string>
-    <string name="backup_restore_success_detail">Restored %1$d networks, %2$d trusted Wi-Fi SSIDs, %3$d split-tunnel apps, and all portable preferences.</string>
+    <plurals name="backup_restore_success_networks_part">
+        <item quantity="one">%1$d network</item>
+        <item quantity="other">%1$d networks</item>
+    </plurals>
+    <plurals name="backup_restore_success_wifi_part">
+        <item quantity="one">%1$d trusted Wi-Fi network</item>
+        <item quantity="other">%1$d trusted Wi-Fi networks</item>
+    </plurals>
+    <plurals name="backup_restore_success_split_apps_part">
+        <item quantity="one">%1$d split-tunnel app</item>
+        <item quantity="other">%1$d split-tunnel apps</item>
+    </plurals>
+    <string name="backup_restore_success_detail">Restored %1$s, %2$s, %3$s, and all portable preferences.</string>
     <string name="backup_err_auth_failed">Incorrect passphrase or corrupted backup file. No local data was changed.</string>
-    <string name="backup_err_unsupported_version">This backup uses a newer schema version (v%1$d). Please update EasyTier first.</string>
+    <string name="backup_err_unsupported_version">This backup was created by a newer version of EasyTier (format v%1$d). Please update the app first.</string>
     <string name="backup_err_invalid_format">Invalid or corrupted .etbackup archive.</string>
     <string name="backup_err_limit_exceeded">Backup archive exceeds the safety size limit and was rejected.</string>
     <string name="backup_err_security">Unsafe archive path detected and rejected.</string>
