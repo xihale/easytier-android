@@ -4,11 +4,11 @@ import android.Manifest
 import android.app.Activity
 import android.content.ClipData
 import android.content.Context
-import android.content.ContextWrapper
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -161,6 +161,7 @@ internal fun AutoTunnelSettingsScreen(
     val enabledNetworkCount by vm.enabledNetworkCount.collectAsStateWithLifecycle()
     val liveNetworkState by liveNetworkStateFlow.collectAsStateWithLifecycle()
     val context = LocalContext.current
+    val activity = LocalActivity.current
     val resources = LocalResources.current
     val clipboard = LocalClipboard.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -254,7 +255,6 @@ internal fun AutoTunnelSettingsScreen(
         ) { granted ->
             refreshWifiAndPermissionState()
             if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val activity = context.findActivity()
                 val canAskAgain =
                     activity != null &&
                         shouldShowPermissionRationale(
@@ -274,7 +274,6 @@ internal fun AutoTunnelSettingsScreen(
             refreshWifiAndPermissionState()
             val fineGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] == true
             if (!fineGranted) {
-                val activity = context.findActivity()
                 val canAskAgain =
                     activity != null &&
                         shouldShowPermissionRationale(
@@ -2382,13 +2381,6 @@ private fun AddTrustedWifiDialog(
         }
     }
 }
-
-private tailrec fun Context.findActivity(): Activity? =
-    when (this) {
-        is Activity -> this
-        is ContextWrapper -> baseContext.findActivity()
-        else -> null
-    }
 
 private fun openAppDetailsSettings(context: Context): Boolean =
     try {
