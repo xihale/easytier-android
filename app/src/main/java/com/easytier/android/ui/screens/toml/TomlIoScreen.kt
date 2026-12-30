@@ -158,6 +158,7 @@ import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
 import com.easytier.android.util.SensitiveClipboard
 import com.easytier.android.util.hasCameraHardware
+import com.easytier.android.util.launchCreateDocumentSafely
 import com.easytier.android.util.launchOpenDocumentSafely
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -1025,14 +1026,40 @@ fun TomlIoScreen(
                                 if (isZipExport) {
                                     if ((zipArchive?.networkCount ?: 0) > 0) {
                                         runWithExportUnlock {
-                                            saveZipLauncher.launch(zipFileName)
+                                            launchCreateDocumentSafely(
+                                                context = context,
+                                                launcher = saveZipLauncher,
+                                                mimeType = "application/zip",
+                                                suggestedFileName = zipFileName,
+                                                onUnavailable = {
+                                                    haptics.reject()
+                                                    toast(
+                                                        resources.getString(
+                                                            R.string.toml_zip_save_picker_unavailable_hint,
+                                                        ),
+                                                    )
+                                                },
+                                            )
                                         }
                                     }
                                 } else {
                                     val payload = exportPayload ?: return@ExportContent
                                     if (payload.toml.isNotBlank()) {
                                         runWithExportUnlock {
-                                            saveFileLauncher.launch(payload.fileName)
+                                            launchCreateDocumentSafely(
+                                                context = context,
+                                                launcher = saveFileLauncher,
+                                                mimeType = "text/plain",
+                                                suggestedFileName = payload.fileName,
+                                                onUnavailable = {
+                                                    haptics.reject()
+                                                    toast(
+                                                        resources.getString(
+                                                            R.string.toml_save_picker_unavailable_hint,
+                                                        ),
+                                                    )
+                                                },
+                                            )
                                         }
                                     }
                                 }
@@ -1212,7 +1239,18 @@ fun TomlIoScreen(
                 val currentPayload = exportPayload
                 if (currentPayload != null && currentPayload.isSingleNetwork && currentPayload.toml.isNotBlank()) {
                     runWithExportUnlock {
-                        saveQrPngLauncher.launch(currentPayload.fileName.removeSuffix(".toml") + ".png")
+                        launchCreateDocumentSafely(
+                            context = context,
+                            launcher = saveQrPngLauncher,
+                            mimeType = "image/png",
+                            suggestedFileName = currentPayload.fileName.removeSuffix(".toml") + ".png",
+                            onUnavailable = {
+                                haptics.reject()
+                                toast(
+                                    resources.getString(R.string.toml_qr_save_picker_unavailable_hint),
+                                )
+                            },
+                        )
                     }
                 }
             },
@@ -1220,7 +1258,18 @@ fun TomlIoScreen(
                 val currentPayload = exportPayload
                 if (currentPayload != null && currentPayload.toml.isNotBlank()) {
                     runWithExportUnlock {
-                        saveFileLauncher.launch(currentPayload.fileName)
+                        launchCreateDocumentSafely(
+                            context = context,
+                            launcher = saveFileLauncher,
+                            mimeType = "text/plain",
+                            suggestedFileName = currentPayload.fileName,
+                            onUnavailable = {
+                                haptics.reject()
+                                toast(
+                                    resources.getString(R.string.toml_save_picker_unavailable_hint),
+                                )
+                            },
+                        )
                     }
                 }
             },

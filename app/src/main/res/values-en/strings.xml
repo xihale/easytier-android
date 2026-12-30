@@ -1363,6 +1363,12 @@
     <!-- Android TV / missing file picker or camera fallback hints -->
     <string name="import_file_picker_unavailable_hint">No file picker is available on this device. Use Import from URL or Paste TOML instead.</string>
     <string name="import_camera_unavailable_hint">No camera is available on this device. Use Import from URL or Paste TOML instead.</string>
+    <string name="backup_save_picker_unavailable_hint">No file picker is available on this device to save the backup file.</string>
+    <string name="backup_open_picker_unavailable_hint">No file picker is available on this device to select a backup file.</string>
+    <string name="toml_save_picker_unavailable_hint">No file picker is available on this device. Use Copy or Share to export instead.</string>
+    <string name="toml_zip_save_picker_unavailable_hint">No file picker is available on this device. Use Share to export the ZIP archive instead.</string>
+    <string name="toml_qr_save_picker_unavailable_hint">No file picker is available on this device. Scan the QR code directly or use Share instead.</string>
+    <string name="logs_save_picker_unavailable_hint">No file picker is available on this device. Use Copy or Share to export logs instead.</string>
     <!-- Security & Privacy (App lock & Screen protection) -->
     <string name="settings_security">Security</string>
     <string name="settings_keywords_security">security app lock biometric fingerprint face pin privacy screen protection screenshot recents quick controls tile grace timer timeout</string>
