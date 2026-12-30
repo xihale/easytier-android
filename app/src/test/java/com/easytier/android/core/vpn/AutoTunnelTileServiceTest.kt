@@ -49,6 +49,45 @@ class AutoTunnelTileServiceTest {
             config = NetworkConfig(networkName = "tile-net"),
         )
 
+    private val disabledMappedNetwork =
+        SavedNetwork(
+            id = "auto-tunnel-mapped-net",
+            enabled = false,
+            config = NetworkConfig(networkName = "mapped-net"),
+        )
+
+    private suspend fun resetAutoTunnelSettings() {
+        val repo = app.container.settingsRepository
+        val existingMappings =
+            repo.settings
+                .first()
+                .wifiSsidNetworkMappings.keys
+        for (ssid in existingMappings) {
+            repo.removeWifiSsidNetworkMapping(ssid)
+        }
+        repo.setAutoTunnelEnabled(false)
+        repo.setAutoTunnelTileAdded(false)
+        repo.setAutoTunnelOnUntrustedWifi(true)
+        repo.setAutoTunnelUntrustedWifiNetworkId(null)
+        repo.setAutoTunnelOnMobileData(true)
+        repo.setAutoTunnelMobileDataNetworkId(null)
+        repo.setAutoTunnelOnEthernet(false)
+        repo.setAutoTunnelEthernetNetworkId(null)
+        withTimeout(5_000) {
+            repo.settings.first {
+                !it.autoTunnelEnabled &&
+                    !it.autoTunnelTileAdded &&
+                    it.autoTunnelOnUntrustedWifi &&
+                    it.autoTunnelUntrustedWifiNetworkId == null &&
+                    it.autoTunnelOnMobileData &&
+                    it.autoTunnelMobileDataNetworkId == null &&
+                    !it.autoTunnelOnEthernet &&
+                    it.autoTunnelEthernetNetworkId == null &&
+                    it.wifiSsidNetworkMappings.isEmpty()
+            }
+        }
+    }
+
     private fun setLocationEnabled(enabled: Boolean) {
         val lm = app.getSystemService(LocationManager::class.java)
         shadowOf(lm).setLocationEnabled(enabled)
@@ -77,21 +116,7 @@ class AutoTunnelTileServiceTest {
     fun setUp() =
         runBlocking {
             app = RuntimeEnvironment.getApplication() as EasyTierApp
-            val repo = app.container.settingsRepository
-            repo.setAutoTunnelEnabled(false)
-            repo.setAutoTunnelTileAdded(false)
-            repo.setAutoTunnelOnUntrustedWifi(true)
-            repo.setAutoTunnelOnMobileData(true)
-            repo.setAutoTunnelOnEthernet(false)
-            withTimeout(5_000) {
-                repo.settings.first {
-                    !it.autoTunnelEnabled &&
-                        !it.autoTunnelTileAdded &&
-                        it.autoTunnelOnUntrustedWifi &&
-                        it.autoTunnelOnMobileData &&
-                        !it.autoTunnelOnEthernet
-                }
-            }
+            resetAutoTunnelSettings()
             clearAllNetworks()
             grantFullLocationAccess()
             shadowOf(app).clearStartedServices()
@@ -105,21 +130,7 @@ class AutoTunnelTileServiceTest {
         runBlocking {
             service.onStopListening()
             clearAllNetworks()
-            val repo = app.container.settingsRepository
-            repo.setAutoTunnelEnabled(false)
-            repo.setAutoTunnelTileAdded(false)
-            repo.setAutoTunnelOnUntrustedWifi(true)
-            repo.setAutoTunnelOnMobileData(true)
-            repo.setAutoTunnelOnEthernet(false)
-            withTimeout(5_000) {
-                repo.settings.first {
-                    !it.autoTunnelEnabled &&
-                        !it.autoTunnelTileAdded &&
-                        it.autoTunnelOnUntrustedWifi &&
-                        it.autoTunnelOnMobileData &&
-                        !it.autoTunnelOnEthernet
-                }
-            }
+            resetAutoTunnelSettings()
             Unit
         }
 
@@ -205,6 +216,80 @@ class AutoTunnelTileServiceTest {
             val launchedIntent = shadowOf(pendingIntent).savedIntent
             assertEquals(MainActivity::class.java.name, launchedIntent.component?.className)
             assertNull(resolveTilePreferencesRoute(launchedIntent))
+        }
+
+    @Test
+    fun `tapping tile with valid ssid mapping and zero enabled networks enables auto tunnel and activates tile`() =
+        runBlocking {
+            val repo = app.container.settingsRepository
+            app.container.networksRepository.save(disabledMappedNetwork)
+            repo.setAutoTunnelOnUntrustedWifi(false)
+            repo.setAutoTunnelOnMobileData(false)
+            repo.setAutoTunnelOnEthernet(false)
+            repo.setWifiSsidNetworkMapping("Office_5G", disabledMappedNetwork.id)
+            withTimeout(5_000) {
+                repo.settings.first {
+                    !it.autoTunnelOnUntrustedWifi &&
+                        !it.autoTunnelOnMobileData &&
+                        !it.autoTunnelOnEthernet &&
+                        it.wifiSsidNetworkMappings["Office_5G"] == disabledMappedNetwork.id
+                }
+            }
+            withTimeout(5_000) {
+                app.container.networksRepository.networks
+                    .first { list -> list.any { it.id == disabledMappedNetwork.id && !it.enabled } }
+            }
+
+            service.onStartListening()
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                service.qsTile.state == Tile.STATE_INACTIVE &&
+                    service.qsTile.subtitle == app.getString(R.string.auto_tunnel_tile_subtitle_inactive)
+            }
+
+            shadowTileService.setLocked(false)
+            service.onClick()
+            val enabled = withTimeout(5_000) { repo.settings.first { it.autoTunnelEnabled } }
+            assertTrue(enabled.autoTunnelEnabled)
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                service.qsTile.state == Tile.STATE_ACTIVE &&
+                    service.qsTile.subtitle == app.getString(R.string.auto_tunnel_tile_subtitle_active)
+            }
+            assertEquals(0, shadowTileService.startActivityAndCollapseCalls)
+            assertNull(ShadowToast.getTextOfLatestToast())
+        }
+
+    @Test
+    fun `tapping tile with stale mapped network id keeps auto tunnel off and shows no network`() =
+        runBlocking {
+            val repo = app.container.settingsRepository
+            repo.setAutoTunnelOnUntrustedWifi(false)
+            repo.setAutoTunnelOnMobileData(true)
+            repo.setAutoTunnelMobileDataNetworkId("deleted-network-id")
+            withTimeout(5_000) {
+                repo.settings.first {
+                    !it.autoTunnelOnUntrustedWifi &&
+                        it.autoTunnelOnMobileData &&
+                        it.autoTunnelMobileDataNetworkId == "deleted-network-id"
+                }
+            }
+
+            service.onStartListening()
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                service.qsTile.state == Tile.STATE_INACTIVE &&
+                    service.qsTile.subtitle == app.getString(R.string.auto_tunnel_tile_subtitle_no_network)
+            }
+
+            shadowTileService.setLocked(false)
+            service.onClick()
+            awaitCondition {
+                ShadowLooper.idleMainLooper()
+                shadowTileService.startActivityAndCollapseCalls == 1 &&
+                    ShadowToast.getTextOfLatestToast() == app.getString(R.string.auto_tunnel_tile_toast_no_network)
+            }
+            assertFalse(repo.settings.first().autoTunnelEnabled)
         }
 
     @Test

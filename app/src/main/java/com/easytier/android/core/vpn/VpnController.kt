@@ -73,6 +73,26 @@ enum class ServiceLifecycleState {
 }
 
 /**
+ * 通知栏「重新连接」的执行结果，用于让前台服务在每条退出路径上都能恢复准确的通知状态。
+ */
+sealed interface ReconnectOutcome {
+    /** 至少一个运行中网络实例已重启并刷新通知。 */
+    data object Reconnected : ReconnectOutcome
+
+    /** 已有重连批处理正在进行中，本次请求已忽略。 */
+    data object AlreadyInFlight : ReconnectOutcome
+
+    /** 服务未运行或当前处于休眠态（或在重连过程中切换了生命周期纪元）。 */
+    data object SkippedInactiveOrSleeping : ReconnectOutcome
+
+    /** 服务处于活跃态，但当前没有运行中的网络实例可供重连。 */
+    data object NoRunningNetworks : ReconnectOutcome
+
+    /** 尝试重启运行中网络实例，但没有任何实例成功重启。 */
+    data object Failed : ReconnectOutcome
+}
+
+/**
  * 快捷设置磁贴所需的运行时上下文快照：封装服务生命周期状态、休眠状态、已排序的活跃网络显示名，
  * 以及当前生效的出口节点标签（若存在）。
  */
@@ -2039,6 +2059,21 @@ class VpnController internal constructor(
         publishTileRuntimeContext(states, exitNodeLabel)
     }
 
+    /**
+     * 在 VPN 通知被临时状态（如「正在重连」）覆盖后，若控制器仍持有活跃 TUN 通知上下文，
+     * 则通过 [refreshVpnNotificationLocked] 原地恢复当前运行通知并返回 true。
+     */
+    internal suspend fun restoreActiveVpnNotification(): Boolean =
+        startMutex.withLock {
+            if (!vpnEnabled || _isSleeping.value || !isServiceActive()) return@withLock false
+            val owner = activeTunOwner ?: return@withLock false
+            if (!establishedTunSpecs.containsKey(owner) || activeVpnNetworkNamesLocked().isEmpty()) {
+                return@withLock false
+            }
+            refreshVpnNotificationLocked()
+            true
+        }
+
     private fun applyTunSpecLocked(
         name: String,
         planned: TunSpec,
@@ -3102,23 +3137,31 @@ class VpnController internal constructor(
      * 从通知栏触发一键重连：在不清空 `serviceDesiredRunning` 的前提下重启所有运行中的网络实例，
      * 并在重连成功后重置会话开始时间戳（通知栏计时器归零重新计时）与流量摘要。
      */
-    suspend fun reconnectRunningNetworks(): Boolean {
-        if (!reconnectInFlight.compareAndSet(false, true)) return false
+    suspend fun reconnectRunningNetworks(): ReconnectOutcome {
+        if (!reconnectInFlight.compareAndSet(false, true)) return ReconnectOutcome.AlreadyInFlight
         try {
-            val plan =
+            val planResult =
                 startMutex.withLock {
-                    if (!isServiceActive() || _isSleeping.value) return@withLock null
+                    if (!isServiceActive() || _isSleeping.value) {
+                        return@withLock null to ReconnectOutcome.SkippedInactiveOrSleeping
+                    }
                     val targets = runningNetworks.values.toList()
-                    if (targets.isEmpty()) return@withLock null
-                    lifecycleEpoch.get() to targets
-                } ?: return false
-            val (epoch, targets) = plan
+                    if (targets.isEmpty()) {
+                        return@withLock null to ReconnectOutcome.NoRunningNetworks
+                    }
+                    (lifecycleEpoch.get() to targets) to null
+                }
+            val earlyOutcome = planResult.second
+            if (earlyOutcome != null) return earlyOutcome
+            val (epoch, targets) = planResult.first!!
             val latestSettings = settingsSource.settings.first()
-            if (!isServiceActive() || _isSleeping.value || lifecycleEpoch.get() != epoch) return false
+            if (!isServiceActive() || _isSleeping.value || lifecycleEpoch.get() != epoch) {
+                return ReconnectOutcome.SkippedInactiveOrSleeping
+            }
             activeBatchSyncCount.incrementAndGet()
             var batchGuardReleased = false
             var fgUpdate: Pair<String, Long?>? = null
-            var reconnected = false
+            var outcome: ReconnectOutcome = ReconnectOutcome.Failed
             try {
                 val startedCount =
                     syncNetworksBatch(
@@ -3132,10 +3175,11 @@ class VpnController internal constructor(
                     batchGuardReleased = true
                     activeBatchSyncCount.decrementAndGet()
                     if (!isServiceActive() || _isSleeping.value || lifecycleEpoch.get() != epoch) {
+                        outcome = ReconnectOutcome.SkippedInactiveOrSleeping
                         return@withLock
                     }
                     if (startedCount > 0) {
-                        reconnected = true
+                        outcome = ReconnectOutcome.Reconnected
                         sessionStartWallClockMs = platform.currentTimeMillis()
                         lastNotifiedTrafficSummary = null
                         engine.resetNotificationTrafficSummary()
@@ -3151,12 +3195,15 @@ class VpnController internal constructor(
                             fgUpdate = text to sessionStartWallClockMs
                         }
                     } else if (runningConfigs.isNotEmpty()) {
+                        outcome = ReconnectOutcome.Failed
                         if (vpnEnabled) {
                             refreshVpnNotificationLocked()
                         } else {
                             val text = currentNoTunNotificationText().also { lastNotifiedNoTunText = it }
                             fgUpdate = text to sessionStartWallClockMs
                         }
+                    } else {
+                        outcome = ReconnectOutcome.Failed
                     }
                     reconcileLifecycleStateLocked()
                 }
@@ -3170,7 +3217,7 @@ class VpnController internal constructor(
                     platform.startForegroundService(text, startMs)
                 }
             }
-            return reconnected
+            return outcome
         } finally {
             reconnectInFlight.set(false)
         }

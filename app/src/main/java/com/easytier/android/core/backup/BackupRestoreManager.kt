@@ -169,11 +169,17 @@ class BackupRestoreManager internal constructor(
                 val snapshotNetworks = networksPort.getAll()
                 val snapshotSettings = PortableAppSettings.fromAppSettings(settingsPort.getCurrentSettings())
 
+                val idMap = mutableMapOf<String, String>()
                 val restoredNetworks =
                     prepared.payload.networks.map { entry ->
-                        entry.toRestoredSavedNetwork(idProvider = idProvider)
+                        val restored = entry.toRestoredSavedNetwork(idProvider = idProvider)
+                        val refId = entry.backupRefId?.trim()?.takeIf { it.isNotEmpty() }
+                        if (refId != null) {
+                            idMap.putIfAbsent(refId, restored.id)
+                        }
+                        restored
                     }
-                val restoredSettings = prepared.payload.settings.normalized()
+                val restoredSettings = prepared.payload.settings.remapNetworkReferences(idMap)
 
                 // 3. Apply writes; roll back both stores if any write throws.
                 try {

@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
@@ -69,10 +70,14 @@ class BackupRestoreManagerTest {
                     allowAutomationIntents = n.allowAutomationIntents,
                     autoTunnelEnabled = n.autoTunnelEnabled,
                     trustedWifiSsids = n.trustedWifiSsids,
+                    wifiSsidNetworkMappings = n.wifiSsidNetworkMappings,
                     autoTunnelUseWildcards = n.autoTunnelUseWildcards,
                     autoTunnelOnUntrustedWifi = n.autoTunnelOnUntrustedWifi,
+                    autoTunnelUntrustedWifiNetworkId = n.autoTunnelUntrustedWifiNetworkId,
                     autoTunnelOnMobileData = n.autoTunnelOnMobileData,
+                    autoTunnelMobileDataNetworkId = n.autoTunnelMobileDataNetworkId,
                     autoTunnelOnEthernet = n.autoTunnelOnEthernet,
+                    autoTunnelEthernetNetworkId = n.autoTunnelEthernetNetworkId,
                     autoTunnelStopOnNoInternet = n.autoTunnelStopOnNoInternet,
                     autoTunnelPauseOnCaptivePortal = n.autoTunnelPauseOnCaptivePortal,
                     autoTunnelWifiStopDelaySec = n.autoTunnelWifiStopDelaySec,
@@ -314,5 +319,142 @@ class BackupRestoreManagerTest {
             assertEquals("original-id", networksPort.networks.single().id)
             assertEquals("light", settingsPort.settings.themeMode)
             assertEquals(1111, settingsPort.settings.socks5Port)
+        }
+
+    @Test
+    fun `export and restore remaps auto-tunnel SSID and transport network IDs to fresh restored UUIDs`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val homeNet =
+                SavedNetwork(
+                    id = "orig-home-id",
+                    config = NetworkConfig(instanceId = "orig-home-id", networkName = "home-mesh"),
+                    enabled = true,
+                )
+            val workNet =
+                SavedNetwork(
+                    id = "orig-work-id",
+                    config = NetworkConfig(instanceId = "orig-work-id", networkName = "work-mesh"),
+                    enabled = true,
+                )
+            val sourceSettings =
+                AppSettings(
+                    autoTunnelEnabled = true,
+                    trustedWifiSsids = setOf("TrustedHome"),
+                    wifiSsidNetworkMappings =
+                        mapOf(
+                            "OfficeWiFi" to "orig-work-id",
+                            "CafeWiFi" to "orig-home-id",
+                            "StaleWiFi" to "deleted-network-id",
+                        ),
+                    autoTunnelOnUntrustedWifi = true,
+                    autoTunnelUntrustedWifiNetworkId = "orig-home-id",
+                    autoTunnelOnMobileData = true,
+                    autoTunnelMobileDataNetworkId = "orig-work-id",
+                    autoTunnelOnEthernet = true,
+                    autoTunnelEthernetNetworkId = "orig-home-id",
+                )
+
+            val sourceManager =
+                BackupRestoreManager(
+                    networksPort = FakeNetworksPort(listOf(homeNet, workNet)),
+                    settingsPort = FakeSettingsPort(sourceSettings),
+                    lifecyclePort = FakeLifecyclePort(),
+                    ioDispatcher = dispatcher,
+                    kdfIterations = 2_000,
+                )
+
+            val archiveBytes = sourceManager.createBackup(passphrase = null).getOrThrow()
+
+            val targetNetworks = FakeNetworksPort(emptyList())
+            val targetSettings = FakeSettingsPort(AppSettings())
+            val targetLifecycle = FakeLifecyclePort()
+            val idSeq = AtomicInteger(1)
+            val targetManager =
+                BackupRestoreManager(
+                    networksPort = targetNetworks,
+                    settingsPort = targetSettings,
+                    lifecyclePort = targetLifecycle,
+                    ioDispatcher = dispatcher,
+                    idProvider = { "fresh-net-${idSeq.getAndIncrement()}" },
+                    kdfIterations = 2_000,
+                )
+
+            val prepared = targetManager.prepareRestore(archiveBytes, passphrase = null).getOrThrow()
+            targetManager.commitRestore(prepared).getOrThrow()
+
+            val restoredHome = targetNetworks.networks.first { it.config.networkName == "home-mesh" }
+            val restoredWork = targetNetworks.networks.first { it.config.networkName == "work-mesh" }
+            assertEquals("fresh-net-1", restoredHome.id)
+            assertEquals("fresh-net-1", restoredHome.config.instanceId)
+            assertEquals("fresh-net-2", restoredWork.id)
+            assertEquals("fresh-net-2", restoredWork.config.instanceId)
+            assertNotEquals("orig-home-id", restoredHome.id)
+            assertNotEquals("orig-work-id", restoredWork.id)
+
+            assertEquals(
+                mapOf(
+                    "OfficeWiFi" to restoredWork.id,
+                    "CafeWiFi" to restoredHome.id,
+                ),
+                targetSettings.settings.wifiSsidNetworkMappings,
+            )
+            assertEquals(restoredHome.id, targetSettings.settings.autoTunnelUntrustedWifiNetworkId)
+            assertEquals(restoredWork.id, targetSettings.settings.autoTunnelMobileDataNetworkId)
+            assertEquals(restoredHome.id, targetSettings.settings.autoTunnelEthernetNetworkId)
+        }
+
+    @Test
+    fun `restoring legacy v1 backup without backup_ref_id clears orphaned auto-tunnel target IDs cleanly`() =
+        runTest {
+            val dispatcher = StandardTestDispatcher(testScheduler)
+            val legacyPayload =
+                BackupPayload(
+                    schemaVersion = 1,
+                    networks =
+                        listOf(
+                            BackupNetworkEntry(
+                                backupRefId = null,
+                                config = NetworkConfig(instanceId = null, networkName = "legacy-mesh"),
+                                enabled = true,
+                            ),
+                        ),
+                    settings =
+                        PortableAppSettings(
+                            autoTunnelEnabled = true,
+                            wifiSsidNetworkMappings = mapOf("OfficeWiFi" to "legacy-orig-id"),
+                            autoTunnelUntrustedWifiNetworkId = "legacy-orig-id",
+                            autoTunnelMobileDataNetworkId = "legacy-orig-id",
+                            autoTunnelEthernetNetworkId = "legacy-orig-id",
+                        ),
+                )
+            assertTrue(legacyPayload.hasUnresolvableAutoTunnelMappings())
+
+            val prepared =
+                PreparedBackupRestore(
+                    header = BackupEnvelopeHeader(schemaVersion = 1, encrypted = false),
+                    payload = legacyPayload,
+                    summary = BackupSummary.fromPayload(legacyPayload),
+                )
+
+            val targetNetworks = FakeNetworksPort(emptyList())
+            val targetSettings = FakeSettingsPort(AppSettings())
+            val targetLifecycle = FakeLifecyclePort()
+            val targetManager =
+                BackupRestoreManager(
+                    networksPort = targetNetworks,
+                    settingsPort = targetSettings,
+                    lifecyclePort = targetLifecycle,
+                    ioDispatcher = dispatcher,
+                    idProvider = { "fresh-legacy-1" },
+                )
+
+            targetManager.commitRestore(prepared).getOrThrow()
+
+            assertEquals("fresh-legacy-1", targetNetworks.networks.single().id)
+            assertTrue(targetSettings.settings.wifiSsidNetworkMappings.isEmpty())
+            assertNull(targetSettings.settings.autoTunnelUntrustedWifiNetworkId)
+            assertNull(targetSettings.settings.autoTunnelMobileDataNetworkId)
+            assertNull(targetSettings.settings.autoTunnelEthernetNetworkId)
         }
 }

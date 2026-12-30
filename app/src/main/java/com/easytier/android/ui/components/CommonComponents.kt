@@ -107,6 +107,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -115,6 +116,8 @@ import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.OnSurfaceDark
 import com.easytier.android.ui.theme.SwitchUncheckedTrack
 import com.easytier.android.ui.theme.SwitchUncheckedTrackDark
+import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.LocalGlobalSecureWindowEnabled
 
 /**
  * 触感反馈封装：只保留有信息量的三类（开关拨动、拒绝告警、阈值越过），兼容 API 24+。
@@ -954,6 +957,7 @@ fun AppModalBottomSheet(
     snackbarHostState: SnackbarHostState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val globalSecure = LocalGlobalSecureWindowEnabled.current
     val sheetState =
         rememberBottomSheetState(
             initialValue = SheetValue.Hidden,
@@ -966,13 +970,18 @@ fun AppModalBottomSheet(
         shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 0.dp,
-        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = true),
+        properties =
+            ModalBottomSheetProperties(
+                shouldDismissOnBackPress = true,
+                securePolicy = if (globalSecure) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit,
+            ),
         dragHandle = {
             BottomSheetDefaults.DragHandle(
                 color = MaterialTheme.colorScheme.outlineVariant,
             )
         },
         content = {
+            GlobalSecureWindowEffect()
             if (snackbarHostState != null) {
                 Box(Modifier.fillMaxWidth()) {
                     Column(Modifier.fillMaxWidth()) {
