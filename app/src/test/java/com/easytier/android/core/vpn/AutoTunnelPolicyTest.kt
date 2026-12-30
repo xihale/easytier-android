@@ -556,6 +556,69 @@ class AutoTunnelPolicyTest {
     }
 
     @Test
+    fun `wildcard matcher handles trailing backslashes, consecutive stars, newlines, and empty patterns`() {
+        // Trailing backslash matches literal backslash.
+        assertTrue(matchesTrustedWifiRule("""Home\""", """Home\""", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("Home", """Home\""", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("""\""", """\""", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("""A\foo""", """A\\*""", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("""A\""", """A\\*""", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("A", """A\\*""", useWildcards = true))
+
+        // Consecutive '*' wildcards behave identically to a single '*'.
+        assertTrue(matchesTrustedWifiRule("", "***", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("Home-5G", "Home-***-5G", useWildcards = false).not())
+        assertTrue(matchesTrustedWifiRule("Home--5G", "Home-***-5G", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("Home-Mesh-5G", "Home-***-5G", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("xxayybbz", "*a**b*", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("xxayyccz", "*a**b*", useWildcards = true))
+
+        // Newline characters are matched by '*' and '?' (matching DOT_MATCHES_ALL semantics).
+        assertTrue(matchesTrustedWifiRule("Home-\n5G", "Home-*", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("Home-\n5G", "Home-?5G", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("Home-\r\n5G", "Home-??5G", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("Home-\r\n5G", "Home-?5G", useWildcards = true))
+
+        // Empty pattern only matches empty SSID.
+        assertTrue(matchesTrustedWifiRule("", "", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("Home", "", useWildcards = true))
+        assertTrue(matchesTrustedWifiRule("", "*", useWildcards = true))
+        assertFalse(matchesTrustedWifiRule("", "?", useWildcards = true))
+
+        // Escaped characters in exclusion rules work without substring allocation.
+        assertFalse(isTrustedWifiSsid("!Guest", setOf("*", """!\!Guest"""), useWildcards = true))
+        assertFalse(isTrustedWifiSsid("Lab*1", setOf("Lab*", """!Lab\*1"""), useWildcards = true))
+        assertTrue(isTrustedWifiSsid("Lab-1", setOf("Lab*", """!Lab\*1"""), useWildcards = true))
+
+        // Single-pass scan preserves exclusion precedence regardless of rule order.
+        val positiveFirst = linkedSetOf("Office-*", "!Office-Guest")
+        val exclusionFirst = linkedSetOf("!Office-Guest", "Office-*")
+        assertFalse(isTrustedWifiSsid("Office-Guest", positiveFirst, useWildcards = true))
+        assertFalse(isTrustedWifiSsid("Office-Guest", exclusionFirst, useWildcards = true))
+        assertTrue(isTrustedWifiSsid("Office-Main", positiveFirst, useWildcards = true))
+        assertTrue(isTrustedWifiSsid("Office-Main", exclusionFirst, useWildcards = true))
+    }
+
+    @Test
+    fun `wildcard matcher handles adversarial multi-wildcard inputs without catastrophic backtracking`() {
+        val adversarialPattern = "*a".repeat(24) + "*b"
+        val adversarialSsid = "a".repeat(64) + "c"
+        val rules = setOf(adversarialPattern, "!$adversarialPattern")
+
+        val startNanos = System.nanoTime()
+        repeat(200) {
+            assertFalse(matchesTrustedWifiRule(adversarialSsid, adversarialPattern, useWildcards = true))
+            assertFalse(isTrustedWifiSsid(adversarialSsid, rules, useWildcards = true))
+        }
+        val elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L
+
+        assertTrue(
+            "Expected linear/polynomial wildcard evaluation under 500ms, took ${elapsedMillis}ms",
+            elapsedMillis < 500L,
+        )
+    }
+
+    @Test
     fun `evaluateAutoTunnelDecision applies wildcard and exclusion rules when enabled`() {
         val wildcardConfig =
             enabledConfig.copy(

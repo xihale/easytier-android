@@ -23,7 +23,6 @@ internal fun normalizeWifiSsid(raw: String?): String? {
 }
 
 private const val UNKNOWN_SSID_SENTINEL = "<unknown ssid>"
-private const val REGEX_METACHARS = "\\.[]{}()+^$|"
 internal const val AUTO_TUNNEL_SKIP_SCREEN_OFF_DEFERRED = "screen_off_deferred"
 
 /** 判断规则在当前模式下是否为 `!` 开头的排除规则。 */
@@ -33,61 +32,76 @@ internal fun isExclusionWifiRule(
 ): Boolean = useWildcards && rule.startsWith('!')
 
 /**
- * 将通配符模式转换为整串匹配的正则表达式：
- * - 支持 `*`（匹配任意字符）、`?`（匹配单个字符）与 `\` 转义字面字符（如 `\*`、`\?`、`\!`、`\\`）；
- * - 转义所有其他正则元字符，确保包含 `.`、`+`、`(`、`[` 等字符的 SSID 安全匹配。
+ * 使用迭代双指针通配符匹配器检查 [ssid] 是否整串匹配 [pattern]（从 [patternStart] 开始）：
+ * - `*` 匹配任意长度的任意字符（含换行符）；
+ * - `?` 匹配单个任意字符（含换行符）；
+ * - `\` 转义紧随其后的字面字符（如 `\*`、`\?`、`\!`、`\\`），末尾孤立 `\` 匹配字面 `\`；
+ * - O(1) 额外空间、零堆分配、无指数级回溯。
  */
-private fun wildcardPatternToRegex(pattern: String): Regex {
-    val sb = StringBuilder(pattern.length + 8)
-    sb.append('^')
-    var i = 0
-    while (i < pattern.length) {
-        val ch = pattern[i]
-        when {
-            ch == '\\' -> {
-                if (i + 1 < pattern.length) {
-                    val escaped = pattern[i + 1]
-                    if (escaped in REGEX_METACHARS || escaped == '*' || escaped == '?') {
-                        sb.append('\\')
-                    }
-                    sb.append(escaped)
-                    i += 2
-                } else {
-                    sb.append("\\\\")
-                    i++
-                }
-            }
-
-            ch == '*' -> {
-                sb.append(".*")
-                i++
-            }
-
-            ch == '?' -> {
-                sb.append('.')
-                i++
-            }
-
-            ch in REGEX_METACHARS -> {
-                sb.append('\\')
-                sb.append(ch)
-                i++
-            }
-
-            else -> {
-                sb.append(ch)
-                i++
-            }
-        }
-    }
-    sb.append('$')
-    return Regex(sb.toString(), RegexOption.DOT_MATCHES_ALL)
-}
-
 private fun matchesWildcardPattern(
     ssid: String,
     pattern: String,
-): Boolean = wildcardPatternToRegex(pattern).matches(ssid)
+    patternStart: Int = 0,
+): Boolean {
+    var s = 0
+    var p = patternStart
+    var starPatternIdx = -1
+    var starSsidIdx = 0
+    val sLen = ssid.length
+    val pLen = pattern.length
+
+    while (s < sLen) {
+        if (p < pLen) {
+            val ch = pattern[p]
+            when {
+                ch == '*' -> {
+                    while (p < pLen && pattern[p] == '*') {
+                        p++
+                    }
+                    if (p == pLen) return true
+                    starPatternIdx = p
+                    starSsidIdx = s
+                    continue
+                }
+
+                ch == '?' -> {
+                    s++
+                    p++
+                    continue
+                }
+
+                ch == '\\' -> {
+                    val hasNext = p + 1 < pLen
+                    val literal = if (hasNext) pattern[p + 1] else '\\'
+                    if (ssid[s] == literal) {
+                        s++
+                        p += if (hasNext) 2 else 1
+                        continue
+                    }
+                }
+
+                ssid[s] == ch -> {
+                    s++
+                    p++
+                    continue
+                }
+            }
+        }
+
+        if (starPatternIdx != -1) {
+            starSsidIdx++
+            s = starSsidIdx
+            p = starPatternIdx
+        } else {
+            return false
+        }
+    }
+
+    while (p < pLen && pattern[p] == '*') {
+        p++
+    }
+    return p == pLen
+}
 
 /**
  * 检查单个正向规则是否匹配给定 SSID。
@@ -107,7 +121,8 @@ internal fun matchesTrustedWifiRule(
 /**
  * 检查给定 SSID 是否受规则集信任。
  * - `useWildcards == false` 时仅执行精确集合成员判断；
- * - `useWildcards == true` 时先评估 `!` 排除规则（命中即不受信任，忽略空模式 `!`），再评估正向通配符规则。
+ * - `useWildcards == true` 时单趟扫描规则：命中任意非空 `!` 排除规则立即返回 `false`（忽略孤立 `!`），
+ *   并在命中首个正向规则后跳过后续正向匹配、仅继续检查剩余排除规则。
  */
 internal fun isTrustedWifiSsid(
     ssid: String,
@@ -116,15 +131,17 @@ internal fun isTrustedWifiSsid(
 ): Boolean {
     if (!useWildcards) return ssid in rules
     if (rules.isEmpty()) return false
+    var matchedPositive = false
     for (rule in rules) {
         if (rule.startsWith('!')) {
-            val exclusionPattern = rule.substring(1)
-            if (exclusionPattern.isNotEmpty() && matchesWildcardPattern(ssid, exclusionPattern)) {
+            if (rule.length > 1 && matchesWildcardPattern(ssid, rule, patternStart = 1)) {
                 return false
             }
+        } else if (!matchedPositive && matchesWildcardPattern(ssid, rule)) {
+            matchedPositive = true
         }
     }
-    return rules.any { rule -> !rule.startsWith('!') && matchesWildcardPattern(ssid, rule) }
+    return matchedPositive
 }
 
 internal val DEFAULT_SCREEN_SLEEP_SNAPSHOT =

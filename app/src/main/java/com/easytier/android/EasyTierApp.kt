@@ -62,8 +62,34 @@ class AppContainer(
                 ensureWidgetUpdaterStartedIfNeeded()
             }
 
-    private val engineLazy = lazy { EasyTierEngine(appContext, diagnosticLogStore) }
+    private val isAppInForeground: () -> Boolean = {
+        (app as? EasyTierApp)?.isAppInForeground == true
+    }
+    private val foregroundSyncLock = Any()
+
+    @Volatile
+    private var initializedEngine: EasyTierEngine? = null
+
+    private val engineLazy =
+        lazy {
+            val created = EasyTierEngine(appContext, diagnosticLogStore)
+            synchronized(foregroundSyncLock) {
+                initializedEngine = created
+                if (isAppInForeground()) {
+                    created.setForeground(true)
+                }
+            }
+            created
+        }
     val engine: EasyTierEngine by engineLazy
+
+    internal fun syncEngineForegroundState() {
+        synchronized(foregroundSyncLock) {
+            val target =
+                initializedEngine ?: if (engineLazy.isInitialized()) engineLazy.value else null
+            target?.setForeground(isAppInForeground())
+        }
+    }
 
     private val vpnControllerInitializedState = MutableStateFlow(false)
     internal val vpnControllerInitialized: StateFlow<Boolean> = vpnControllerInitializedState.asStateFlow()
@@ -214,6 +240,9 @@ class EasyTierApp : Application() {
         get() = containerLazy.isInitialized()
 
     private val startedActivityCount = AtomicInteger(0)
+
+    internal val isAppInForeground: Boolean
+        get() = startedActivityCount.get() > 0
     private val bootThemePreloadStarted = AtomicBoolean(false)
     private val launcherIconSyncStarted = AtomicBoolean(false)
     private val autoUpdateLock = Any()
@@ -364,9 +393,13 @@ class EasyTierApp : Application() {
                             containerLazy.isInitialized() &&
                             container.isAppLockManagerInitialized
                     if (startedActivityCount.getAndIncrement() == 0) {
-                        container.engine.setForeground(true)
-                        container.vpnController.onAppForeground()
-                        if (!skipAppLockForeground && (activity is MainActivity || container.isAppLockManagerInitialized)) {
+                        if (containerLazy.isInitialized()) {
+                            container.syncEngineForegroundState()
+                            if (container.isVpnControllerInitialized) {
+                                container.vpnController.onAppForeground()
+                            }
+                        }
+                        if (!skipAppLockForeground && (activity is MainActivity || (containerLazy.isInitialized() && container.isAppLockManagerInitialized))) {
                             container.appLockManager.onAppForeground()
                         }
                     }
@@ -380,11 +413,11 @@ class EasyTierApp : Application() {
                     if (startedActivityCount.decrementAndGet().coerceAtLeast(0) == 0) {
                         startedActivityCount.set(0)
                         cancelPendingAutoUpdateCheck()
-                        if (containerLazy.isInitialized() && container.isEngineInitialized) {
-                            container.engine.setForeground(false)
-                        }
-                        if (containerLazy.isInitialized() && container.isAppLockManagerInitialized) {
-                            container.appLockManager.onAppBackground()
+                        if (containerLazy.isInitialized()) {
+                            container.syncEngineForegroundState()
+                            if (container.isAppLockManagerInitialized) {
+                                container.appLockManager.onAppBackground()
+                            }
                         }
                     }
                 }

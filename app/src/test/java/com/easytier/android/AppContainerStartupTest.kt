@@ -10,16 +10,27 @@ import android.content.SharedPreferences
 import android.os.Looper
 import android.os.StrictMode
 import com.easytier.android.core.diagnostics.DiagnosticLogLevel
+import com.easytier.android.core.diagnostics.DiagnosticLogStore
+import com.easytier.android.core.engine.EasyTierEngine
 import com.easytier.android.core.vpn.AutoTunnelService
 import com.easytier.android.core.vpn.ControllableShadowTileService
+import com.easytier.android.core.vpn.FakeConnectivitySystemBridge
+import com.easytier.android.core.vpn.FakeMulticastLockHandle
+import com.easytier.android.core.vpn.FakeNativeEngineBridge
+import com.easytier.android.core.vpn.FakeScreenSleepMonitor
+import com.easytier.android.core.vpn.FakeVpnServiceActions
 import com.easytier.android.core.vpn.PackageReplacedReceiver
 import com.easytier.android.core.vpn.QuickSettingsTileService
+import com.easytier.android.core.vpn.VpnController
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SettingsRepository
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -34,7 +45,11 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadow.api.Shadow
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], shadows = [ControllableShadowTileService::class])
@@ -525,6 +540,11 @@ class AppContainerStartupTest {
                 coldCallbacks.forEach { it.onActivityStopped(coldActivity) }
                 coldCallbacks.forEach { it.onActivityDestroyed(coldActivity) }
 
+                // Drain coldApp's pending auto-disable write (launched on Dispatchers.Default in part 2) before
+                // re-enabling, so the re-enable and part 3's fresh-repository boot-cache read observe enabled=true
+                // deterministically instead of racing the asynchronous write.
+                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+
                 // Re-enable appLockEnabled in store after auto-disable from the insecure warm resume check
                 shadowOf(keyguardManager).setIsDeviceSecure(true)
                 baseApp.container.settingsRepository.setAppLockEnabled(true)
@@ -553,6 +573,282 @@ class AppContainerStartupTest {
                 shadowOf(Looper.getMainLooper()).idle()
             }
         }
+
+    @Test
+    fun nonMainActivityOnActivityStartedLeavesContainerEngineAndVpnControllerUninitialized() =
+        runBlocking {
+            val freshApp = EasyTierApp()
+            val baseApp = RuntimeEnvironment.getApplication()
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            attachMethod.invoke(freshApp, baseApp)
+            freshApp.onCreate()
+
+            val callbacks = activityLifecycleCallbacksOf(freshApp)
+            val trampolineActivity = Activity()
+
+            callbacks.forEach { it.onActivityStarted(trampolineActivity) }
+
+            assertTrue(freshApp.isAppInForeground)
+            assertFalse(freshApp.isContainerInitialized)
+
+            // Even after container itself is initialized (e.g. to read settings), a 0->1 non-MainActivity start
+            // must not eagerly initialize engine, vpnController, appLockManager, or secretRedactionCollector.
+            callbacks.forEach { it.onActivityStopped(trampolineActivity) }
+            assertFalse(freshApp.isAppInForeground)
+            assertFalse(freshApp.isContainerInitialized)
+
+            freshApp.container
+            assertTrue(freshApp.isContainerInitialized)
+            callbacks.forEach { it.onActivityStarted(trampolineActivity) }
+
+            assertFalse(freshApp.container.isEngineInitialized)
+            assertFalse(freshApp.container.isVpnControllerInitialized)
+            assertFalse(freshApp.container.isAppLockManagerInitialized)
+            assertFalse(freshApp.container.isSecretRedactionCollectorStarted)
+
+            callbacks.forEach { it.onActivityStopped(trampolineActivity) }
+            freshApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+            freshApp.onTerminate()
+        }
+
+    @Test
+    fun lockedMainActivityStartLeavesEngineAndVpnControllerUninitializedUntilUnlock(): Unit =
+        runBlocking {
+            val app = RuntimeEnvironment.getApplication() as EasyTierApp
+            val keyguardManager = app.getSystemService(KeyguardManager::class.java)
+            shadowOf(keyguardManager).setIsDeviceSecure(true)
+            app.container.settingsRepository.setAppLockEnabled(true)
+            withTimeout(5_000) {
+                app.container.settingsRepository.settings
+                    .first { it.appLockEnabled }
+            }
+
+            val containerLazyField = EasyTierApp::class.java.getDeclaredField("containerLazy")
+            containerLazyField.isAccessible = true
+            val originalContainerLazy = containerLazyField.get(app)
+            containerLazyField.set(app, lazy(LazyThreadSafetyMode.PUBLICATION) { AppContainer(app) })
+
+            try {
+                val controller =
+                    Robolectric
+                        .buildActivity(MainActivity::class.java)
+                        .create()
+                        .start()
+                        .resume()
+                shadowOf(Looper.getMainLooper()).idle()
+                try {
+                    assertTrue(app.container.isAppLockManagerInitialized)
+                    assertTrue(app.container.appLockManager.isLocked.value)
+                    assertFalse(app.container.isEngineInitialized)
+                    assertFalse(app.container.isVpnControllerInitialized)
+                    assertFalse(app.container.isSecretRedactionCollectorStarted)
+                } finally {
+                    controller.pause().stop().destroy()
+                }
+            } finally {
+                containerLazyField.set(app, originalContainerLazy)
+                app.container.settingsRepository.setAppLockEnabled(false)
+                withTimeout(5_000) {
+                    app.container.settingsRepository.settings
+                        .first { !it.appLockEnabled }
+                }
+                shadowOf(keyguardManager).setIsDeviceSecure(false)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+
+    @Test
+    fun lazyEngineInitializationSyncsForegroundStateAndTracksStopTransition() =
+        runBlocking {
+            val baseApp = RuntimeEnvironment.getApplication()
+            // Headless AppContainer without started activity must keep engine in background (isForeground = false).
+            val headlessContainer = AppContainer(baseApp)
+            assertFalse(headlessContainer.engine.isForeground)
+            headlessContainer.engine.shutdown()
+
+            val freshApp = EasyTierApp()
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            attachMethod.invoke(freshApp, baseApp)
+            freshApp.onCreate()
+
+            val callbacks = activityLifecycleCallbacksOf(freshApp)
+            val activity = Activity()
+
+            callbacks.forEach { it.onActivityStarted(activity) }
+            assertTrue(freshApp.isAppInForeground)
+            assertFalse(freshApp.isContainerInitialized)
+
+            // Accessing engine while startedActivityCount > 0 must initialize engine in foreground state.
+            val engine = freshApp.container.engine
+            assertTrue(freshApp.container.isEngineInitialized)
+            assertTrue(engine.isForeground)
+
+            // Subsequent onActivityStopped must transition engine back to background state.
+            callbacks.forEach { it.onActivityStopped(activity) }
+            assertFalse(freshApp.isAppInForeground)
+            assertFalse(engine.isForeground)
+
+            engine.shutdown()
+            freshApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+            freshApp.onTerminate()
+        }
+
+    @Test
+    fun concurrentActivityStopDuringLazyEngineConstructionDoesNotLeaveStaleForegroundState() =
+        runBlocking {
+            val freshApp = EasyTierApp()
+            val baseApp = RuntimeEnvironment.getApplication()
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            attachMethod.invoke(freshApp, baseApp)
+            freshApp.onCreate()
+
+            val callbacks = activityLifecycleCallbacksOf(freshApp)
+            val activity = Activity()
+
+            // Start an activity so app is in foreground, then initialize container without engine.
+            callbacks.forEach { it.onActivityStarted(activity) }
+            val container = freshApp.container
+            assertFalse(container.isEngineInitialized)
+
+            // Pause inside engineLazy's dependency (diagnosticLogStoreLazy) so onActivityStopped races mid-construction.
+            val enteredConstruction = CountDownLatch(1)
+            val allowFinishConstruction = CountDownLatch(1)
+            val logStoreLazyField = AppContainer::class.java.getDeclaredField("diagnosticLogStoreLazy")
+            logStoreLazyField.isAccessible = true
+            logStoreLazyField.set(
+                container,
+                lazy {
+                    enteredConstruction.countDown()
+                    assertTrue(allowFinishConstruction.await(5, TimeUnit.SECONDS))
+                    DiagnosticLogStore()
+                },
+            )
+
+            val engineRef = AtomicReference<EasyTierEngine>()
+            val worker =
+                Thread {
+                    engineRef.set(container.engine)
+                }
+            worker.start()
+
+            assertTrue(enteredConstruction.await(5, TimeUnit.SECONDS))
+            // Transition app to background while engineLazy is still constructing EasyTierEngine.
+            callbacks.forEach { it.onActivityStopped(activity) }
+            assertFalse(freshApp.isAppInForeground)
+
+            allowFinishConstruction.countDown()
+            worker.join(5_000)
+            assertFalse(worker.isAlive)
+
+            val engine = requireNotNull(engineRef.get())
+            assertFalse(
+                "Engine must not remain stuck in foreground after concurrent onActivityStopped",
+                engine.isForeground,
+            )
+
+            engine.shutdown()
+            freshApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+            freshApp.onTerminate()
+        }
+
+    @Test
+    fun preInitializedEngineAndVpnControllerReceiveForegroundCallbacksOnZeroToOneTransition(): Unit =
+        runBlocking {
+            val freshApp = EasyTierApp()
+            val baseApp = RuntimeEnvironment.getApplication()
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            attachMethod.invoke(freshApp, baseApp)
+            freshApp.onCreate()
+
+            val ioExecutor =
+                Executors.newSingleThreadExecutor { runnable ->
+                    Thread(runnable, "startup-foreground-cb-io")
+                }
+            val ioDispatcher = ioExecutor.asCoroutineDispatcher()
+            val multicastLock = FakeMulticastLockHandle()
+            val testNetwork =
+                SavedNetwork(
+                    id = "preinit-fg-net",
+                    enabled = true,
+                    config = NetworkConfig(networkName = "preinit-fg-net"),
+                )
+            val testController =
+                VpnController(
+                    context = freshApp,
+                    engine =
+                        EasyTierEngine(
+                            appContext = freshApp,
+                            nativeBridge = FakeNativeEngineBridge(onCollectNetworkInfos = { "{}" }),
+                            ioDispatcher = ioDispatcher,
+                        ),
+                    settingsFlow = MutableStateFlow(AppSettings(enableVpn = false)),
+                    networksFlow = MutableStateFlow(listOf(testNetwork)),
+                    setServiceDesiredRunning = {},
+                    ioDispatcher = ioDispatcher,
+                    connectivityBridge = FakeConnectivitySystemBridge(multicastLock = multicastLock),
+                    sleepMonitorFactory = { _, _ -> FakeScreenSleepMonitor() },
+                    serviceActions = FakeVpnServiceActions(),
+                    startEngineInstance = { _, _ -> Result.success(Unit) },
+                    stopEngineInstance = {},
+                    stopAllEngineInstances = {},
+                )
+
+            try {
+                // Pre-initialize both engine and vpnController while app is in background (0 started activities).
+                val container = freshApp.container
+                val engine = container.engine
+                assertFalse(engine.isForeground)
+
+                val vpnControllerLazyField = AppContainer::class.java.getDeclaredField("vpnControllerLazy")
+                vpnControllerLazyField.isAccessible = true
+                vpnControllerLazyField.set(container, lazyOf(testController))
+                assertTrue(container.isVpnControllerInitialized)
+
+                // Start VPN service with active Wi-Fi so VpnController.onAppForeground() triggers discovery burst.
+                assertTrue(testController.startService(listOf(testNetwork)).isSuccess)
+                withTimeout(5_000) {
+                    while (!testController.serviceRunning.value || !testController.connectivityMonitor.isMonitoring) {
+                        delay(10)
+                    }
+                }
+                testController.connectivityMonitor.putActiveNetworkForTest("wifi-1", isWifi = true)
+                assertFalse(multicastLock.isHeld)
+
+                // 0 -> 1 activity transition must notify both pre-initialized engine and vpnController.
+                val callbacks = activityLifecycleCallbacksOf(freshApp)
+                val activity = Activity()
+                callbacks.forEach { it.onActivityStarted(activity) }
+
+                assertTrue(engine.isForeground)
+                withTimeout(5_000) {
+                    while (!multicastLock.isHeld) {
+                        delay(10)
+                    }
+                }
+                assertTrue(multicastLock.isHeld)
+
+                callbacks.forEach { it.onActivityStopped(activity) }
+                assertFalse(engine.isForeground)
+            } finally {
+                testController.shutdown()
+                freshApp.container.engine.shutdown()
+                ioExecutor.shutdownNow()
+                freshApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+                freshApp.onTerminate()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun activityLifecycleCallbacksOf(app: Application): List<Application.ActivityLifecycleCallbacks> {
+        val callbacksField = Application::class.java.getDeclaredField("mActivityLifecycleCallbacks")
+        callbacksField.isAccessible = true
+        return callbacksField.get(app) as List<Application.ActivityLifecycleCallbacks>
+    }
 
     private class TrackingSharedPrefsContext(
         base: Context,

@@ -29,8 +29,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -210,7 +212,7 @@ class StatusProjectionTest {
     }
 
     @Test
-    fun `resolvePeerDetail computes hostnames on demand and returns null for unknown peer`() {
+    fun `resolvePeerDetail resolves nextHopHostname on demand and returns null for unknown peer`() {
         val info =
             NetworkInstanceRunningInfo(
                 routes =
@@ -231,13 +233,17 @@ class StatusProjectionTest {
         assertEquals(700L, traffic.txTotal)
         assertTrue(uiState.hasDirectPeer)
 
-        // Dialog opened: resolvePeerDetailFromStates builds hostnames and Pair on demand.
+        // Dialog opened: resolvePeerDetailFromStates resolves only the single nextHopHostname and Pair on demand.
         val detail = resolvePeerDetailFromStates(states, "office", 2L)
         assertNotNull(detail)
         assertEquals("office", detail!!.network)
         assertEquals(2L, detail.pair.route.peerId)
-        assertEquals("gateway", detail.hostnames[1L])
-        assertEquals("peer-2", detail.hostnames[2L])
+        assertEquals("gateway", detail.nextHopHostname)
+
+        // Direct peer does not resolve a nextHopHostname.
+        val directDetail = resolvePeerDetailFromStates(states, "office", 1L)
+        assertNotNull(directDetail)
+        assertNull(directDetail!!.nextHopHostname)
 
         // Missing peer or network returns null safely.
         assertNull(resolvePeerDetailFromStates(states, "office", 999L))
@@ -1420,7 +1426,7 @@ class StatusProjectionTest {
             assertTrue(
                 shouldEnableSharedPulse(
                     hasDirectPeer = uiState.value.hasDirectPeer,
-                    selectedPeerDetail = detailFlow.value,
+                    isPeerDetailOpen = detailFlow.value != null,
                     showExitNodePicker = false,
                     showSubnetRoutesSheet = false,
                 ),
@@ -1437,11 +1443,11 @@ class StatusProjectionTest {
                     ?.route
                     ?.peerId,
             )
-            assertEquals("gateway", detailFlow.value?.hostnames?.get(1L))
+            assertEquals("gateway", detailFlow.value?.nextHopHostname)
             assertFalse(
                 shouldEnableSharedPulse(
                     hasDirectPeer = uiState.value.hasDirectPeer,
-                    selectedPeerDetail = detailFlow.value,
+                    isPeerDetailOpen = detailFlow.value != null,
                     showExitNodePicker = false,
                     showSubnetRoutesSheet = false,
                 ),
@@ -1456,7 +1462,7 @@ class StatusProjectionTest {
             assertTrue(
                 shouldEnableSharedPulse(
                     hasDirectPeer = uiState.value.hasDirectPeer,
-                    selectedPeerDetail = detailFlow.value,
+                    isPeerDetailOpen = detailFlow.value != null,
                     showExitNodePicker = false,
                     showSubnetRoutesSheet = false,
                 ),
@@ -2953,5 +2959,138 @@ class StatusProjectionTest {
             )
 
             collectorJob.cancel()
+        }
+
+    @Test
+    fun `resolvePeerDetail handles direct, named relay, blank relay, and missing next-hop routes`() {
+        val info =
+            NetworkInstanceRunningInfo(
+                routes =
+                    listOf(
+                        makeRoute(peerId = 1L, hostname = "gateway", cost = 1L, nextHopPeerId = 1L),
+                        makeRoute(peerId = 2L, hostname = "unrouted-direct", cost = 1L, nextHopPeerId = 0L),
+                        makeRoute(peerId = 3L, hostname = "   ", cost = 1L, nextHopPeerId = 3L),
+                        makeRoute(peerId = 4L, hostname = "relayed-named", cost = 2L, nextHopPeerId = 1L),
+                        makeRoute(peerId = 5L, hostname = "relayed-blank-hop", cost = 2L, nextHopPeerId = 3L),
+                        makeRoute(peerId = 6L, hostname = "relayed-missing-hop", cost = 2L, nextHopPeerId = 99L),
+                    ),
+                peers = emptyList(),
+                running = true,
+            )
+        val states = mapOf("office" to InstanceState.Running(info))
+
+        // Direct peers (nextHopPeerId == peerId or nextHopPeerId == 0L) have null nextHopHostname.
+        assertNull(resolvePeerDetailFromStates(states, "office", 1L)?.nextHopHostname)
+        assertNull(resolvePeerDetailFromStates(states, "office", 2L)?.nextHopHostname)
+
+        // Relayed peer via named next-hop resolves its hostname.
+        assertEquals("gateway", resolvePeerDetailFromStates(states, "office", 4L)?.nextHopHostname)
+
+        // Relayed peer via blank-hostname next-hop falls back to "peer-<nextHopPeerId>".
+        assertEquals("peer-3", resolvePeerDetailFromStates(states, "office", 5L)?.nextHopHostname)
+
+        // Relayed peer whose next-hop route is absent returns null so dialog uses formatted fallback.
+        assertNull(resolvePeerDetailFromStates(states, "office", 6L)?.nextHopHostname)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun `selectedPeerDetail open-state flow suppresses 2s telemetry ticks and flips on close or disconnect`() =
+        runTest {
+            fun makeState(
+                includePeer: Boolean = true,
+                rxBytes: Long = 1_000L,
+                txBytes: Long = 500L,
+                latencyUs: Long = 20_000L,
+            ): Map<String, InstanceState> =
+                mapOf(
+                    "mesh" to
+                        InstanceState.Running(
+                            NetworkInstanceRunningInfo(
+                                routes =
+                                    if (includePeer) {
+                                        listOf(makeRoute(peerId = 1L, hostname = "gateway"))
+                                    } else {
+                                        emptyList()
+                                    },
+                                peers =
+                                    if (includePeer) {
+                                        listOf(
+                                            makePeer(
+                                                peerId = 1L,
+                                                latencyUs = latencyUs,
+                                                rxBytes = rxBytes,
+                                                txBytes = txBytes,
+                                            ),
+                                        )
+                                    } else {
+                                        emptyList()
+                                    },
+                                running = true,
+                            ),
+                        ),
+                )
+
+            val statesFlow = MutableStateFlow(makeState(rxBytes = 1_000L, txBytes = 500L, latencyUs = 20_000L))
+            val uiStateFlow = MutableStateFlow(projectStatusUiState(statesFlow.value))
+            val selectedPeerKey = MutableStateFlow<Pair<String, Long>?>(null)
+            val testDispatcher = StandardTestDispatcher(testScheduler)
+            val detailFlow =
+                deriveSelectedPeerDetailFlow(
+                    states = statesFlow,
+                    uiState = uiStateFlow,
+                    selectedPeerKey = selectedPeerKey,
+                    scope = backgroundScope,
+                    dispatcher = testDispatcher,
+                )
+
+            val openEmissions = mutableListOf<Boolean>()
+            val detailEmissions = mutableListOf<PeerDetailData?>()
+            val openJob =
+                backgroundScope.launch(testDispatcher) {
+                    detailFlow
+                        .map { it != null }
+                        .distinctUntilChanged()
+                        .collect { openEmissions.add(it) }
+                }
+            val detailJob =
+                backgroundScope.launch(testDispatcher) {
+                    detailFlow.collect { detailEmissions.add(it) }
+                }
+            runCurrent()
+            assertEquals(listOf(false), openEmissions)
+            assertEquals(0, statesFlow.subscriptionCount.value)
+
+            // Open dialog -> open-state flips once to true.
+            selectedPeerKey.value = "mesh" to 1L
+            runCurrent()
+            assertEquals(listOf(false, true), openEmissions)
+            assertEquals(1, statesFlow.subscriptionCount.value)
+
+            // Multiple 2-second telemetry ticks update detailFlow without re-emitting open-state.
+            statesFlow.value = makeState(rxBytes = 5_000L, txBytes = 2_000L, latencyUs = 35_000L)
+            runCurrent()
+            statesFlow.value = makeState(rxBytes = 12_000L, txBytes = 8_000L, latencyUs = 50_000L)
+            runCurrent()
+            assertEquals(listOf(false, true), openEmissions)
+            assertEquals(
+                12_000L,
+                detailEmissions
+                    .last()
+                    ?.pair
+                    ?.defaultConn
+                    ?.stats
+                    ?.rxBytesLong,
+            )
+
+            // Peer drops offline -> detail emits null, open-state flips back to false, subscription releases.
+            statesFlow.value = makeState(includePeer = false)
+            runCurrent()
+            assertEquals(listOf(false, true, false), openEmissions)
+            assertNull(selectedPeerKey.value)
+            assertEquals(0, statesFlow.subscriptionCount.value)
+
+            openJob.cancel()
+            detailJob.cancel()
         }
 }

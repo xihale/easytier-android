@@ -486,11 +486,11 @@ private fun projectExitNodeSummaries(exitNodes: List<NetworkExitNodeUiModel>): E
         )
     }
 
-/** 节点详情弹窗按需解析结果：仅在用户点击打开弹窗时构建，轮询期间不分配 hostname 映射表。 */
+/** 节点详情弹窗按需解析结果：仅在用户点击打开弹窗时构建，只解析单个下一跳主机名而不分配全量映射表。 */
 internal data class PeerDetailData(
     val network: String,
     val pair: PeerRoutePair,
-    val hostnames: Map<Long, String>,
+    val nextHopHostname: String? = null,
     val magicDnsFqdn: String? = null,
     val pinKey: String? = null,
     val legacyPinKey: String? = null,
@@ -839,9 +839,13 @@ internal fun resolvePeerDetail(
     val info = running.firstOrNull { it.first == network }?.second ?: return null
     val route = info.routes.firstOrNull { it.peerId == peerId } ?: return null
     val peer = info.peers.firstOrNull { it.peerId == peerId }
-    val hostnames =
-        info.routes.associate { r ->
-            r.peerId to (r.hostname.takeIf { it.isNotBlank() } ?: "peer-${r.peerId}")
+    val nextHopHostname =
+        if (route.nextHopPeerId != 0L && route.nextHopPeerId != route.peerId) {
+            info.routes
+                .firstOrNull { it.peerId == route.nextHopPeerId }
+                ?.let { nextHop -> nextHop.hostname.takeIf { it.isNotBlank() } ?: "peer-${nextHop.peerId}" }
+        } else {
+            null
         }
     val magicDnsFqdn =
         resolveMagicDnsFqdn(
@@ -863,7 +867,7 @@ internal fun resolvePeerDetail(
     return PeerDetailData(
         network = network,
         pair = PeerRoutePair(route = route, peer = peer),
-        hostnames = hostnames,
+        nextHopHostname = nextHopHostname,
         magicDnsFqdn = magicDnsFqdn,
         pinKey = pinKey,
         legacyPinKey = legacyPinKey,
@@ -1446,12 +1450,12 @@ internal fun deriveSelectedPeerDetailFlow(
 
 internal fun shouldEnableSharedPulse(
     hasDirectPeer: Boolean,
-    selectedPeerDetail: PeerDetailData?,
+    isPeerDetailOpen: Boolean,
     showExitNodePicker: Boolean,
     showSubnetRoutesSheet: Boolean,
 ): Boolean =
     hasDirectPeer &&
-        selectedPeerDetail == null &&
+        !isPeerDetailOpen &&
         !showExitNodePicker &&
         !showSubnetRoutesSheet
 
@@ -2027,7 +2031,6 @@ fun StatusScreen(
     val searchActive by vm.searchActive.collectAsStateWithLifecycle()
     val searchQuery by vm.searchQuery.collectAsStateWithLifecycle()
     val selectedFilter by vm.selectedFilter.collectAsStateWithLifecycle()
-    val selectedPeerDetail by vm.selectedPeerDetail.collectAsStateWithLifecycle()
     val pendingExitNodeNetworks by vm.pendingExitNodeNetworks.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -2161,7 +2164,7 @@ fun StatusScreen(
         selectedFilter = selectedFilter,
         onFilterChange = vm::setFilter,
         onResetFilters = vm::resetPeerFilters,
-        selectedPeerDetail = selectedPeerDetail,
+        selectedPeerDetail = vm.selectedPeerDetail,
         onSelectPeer = vm::selectPeer,
         onDismissPeerDetail = vm::clearSelectedPeer,
         onTogglePinPeer = vm::togglePinnedPeer,
@@ -2208,7 +2211,7 @@ internal fun StatusScreenContent(
     selectedFilter: PeerFilterType = PeerFilterType.ALL,
     onFilterChange: (PeerFilterType) -> Unit = {},
     onResetFilters: () -> Unit = {},
-    selectedPeerDetail: PeerDetailData? = null,
+    selectedPeerDetail: StateFlow<PeerDetailData?> = remember { MutableStateFlow(null) },
     onSelectPeer: ((network: String, peerId: Long) -> Unit)? = null,
     onDismissPeerDetail: (() -> Unit)? = null,
     onTogglePinPeer: (pinKey: String, legacyPinKey: String?) -> Unit = { _, _ -> },
@@ -2275,7 +2278,20 @@ internal fun StatusScreenContent(
                 onSelectPeer?.invoke(network, peerId)
             }
         }
-    val effectiveSelectedPeerDetail: PeerDetailData? = selectedPeerDetail
+    val handleDismissPeerDetail: () -> Unit =
+        remember(onDismissPeerDetail) {
+            {
+                onDismissPeerDetail?.invoke()
+            }
+        }
+    val isPeerDetailOpenFlow =
+        remember(selectedPeerDetail) {
+            selectedPeerDetail
+                .map { it != null }
+                .distinctUntilChanged()
+        }
+    val initialPeerDetailOpen = remember(selectedPeerDetail) { selectedPeerDetail.value != null }
+    val isPeerDetailOpen by isPeerDetailOpenFlow.collectAsStateWithLifecycle(initialValue = initialPeerDetailOpen)
 
     var showExitNodePicker by remember { mutableStateOf(false) }
     val openExitNodePicker = remember { { showExitNodePicker = true } }
@@ -2512,7 +2528,7 @@ internal fun StatusScreenContent(
                 enabled =
                     shouldEnableSharedPulse(
                         hasDirectPeer = uiState.hasDirectPeer,
-                        selectedPeerDetail = effectiveSelectedPeerDetail,
+                        isPeerDetailOpen = isPeerDetailOpen,
                         showExitNodePicker = showExitNodePicker,
                         showSubnetRoutesSheet = showSubnetRoutesSheet,
                     ),
@@ -2778,21 +2794,12 @@ internal fun StatusScreenContent(
             modifier = Modifier.align(Alignment.BottomCenter),
         )
 
-        effectiveSelectedPeerDetail?.let { detail ->
-            PeerDetailDialog(
-                network = detail.network,
-                pair = detail.pair,
-                hostnames = detail.hostnames,
-                magicDnsFqdn = detail.magicDnsFqdn,
-                pinKey = detail.pinKey,
-                isPinned = detail.isPinned,
-                onTogglePin = detail.pinKey?.let { pinKey -> { onTogglePinPeer(pinKey, detail.legacyPinKey) } },
-                onCopyIp = writeIpToClipboard,
-                onDismiss = {
-                    onDismissPeerDetail?.invoke()
-                },
-            )
-        }
+        PeerDetailDialogHost(
+            selectedPeerDetail = selectedPeerDetail,
+            onTogglePinPeer = onTogglePinPeer,
+            onCopyIp = writeIpToClipboard,
+            onDismiss = handleDismissPeerDetail,
+        )
 
         if (showExitNodePicker && uiState.exitNodes.isNotEmpty()) {
             val handleSelectExitNode =
@@ -3584,6 +3591,29 @@ private fun HeroMetricColumn(
     }
 }
 
+@Composable
+private fun PeerDetailDialogHost(
+    selectedPeerDetail: StateFlow<PeerDetailData?>,
+    onTogglePinPeer: (pinKey: String, legacyPinKey: String?) -> Unit,
+    onCopyIp: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val detail by selectedPeerDetail.collectAsStateWithLifecycle()
+    detail?.let { current ->
+        PeerDetailDialog(
+            network = current.network,
+            pair = current.pair,
+            nextHopHostname = current.nextHopHostname,
+            magicDnsFqdn = current.magicDnsFqdn,
+            pinKey = current.pinKey,
+            isPinned = current.isPinned,
+            onTogglePin = current.pinKey?.let { pinKey -> { onTogglePinPeer(pinKey, current.legacyPinKey) } },
+            onCopyIp = onCopyIp,
+            onDismiss = onDismiss,
+        )
+    }
+}
+
 /**
  * 对等节点详情底部弹窗（ModalBottomSheet）：
  * 纯净 surfaceContainerLowest 背景（浅色 #FFFFFF / 深色 #15171C），
@@ -3593,7 +3623,7 @@ private fun HeroMetricColumn(
 private fun PeerDetailDialog(
     network: String,
     pair: PeerRoutePair,
-    hostnames: Map<Long, String>,
+    nextHopHostname: String?,
     magicDnsFqdn: String?,
     pinKey: String? = null,
     isPinned: Boolean = false,
@@ -3945,7 +3975,7 @@ private fun PeerDetailDialog(
                         when {
                             route.nextHopPeerId == 0L -> "--"
                             route.nextHopPeerId == route.peerId -> nextHopNone
-                            else -> hostnames[route.nextHopPeerId] ?: nextHopFmt.format(route.nextHopPeerId)
+                            else -> nextHopHostname ?: nextHopFmt.format(route.nextHopPeerId)
                         },
                         monospace = false,
                     )

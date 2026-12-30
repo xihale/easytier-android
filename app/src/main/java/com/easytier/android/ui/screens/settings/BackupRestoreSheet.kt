@@ -80,6 +80,8 @@ import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -1155,15 +1157,26 @@ internal fun formatBackupError(
         }
     }
 
-private fun resolveDisplayName(
+internal suspend fun resolveDisplayName(
     context: Context,
     uri: Uri,
+    dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ): String? =
-    runCatching {
-        context.contentResolver
-            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-            ?.use { cursor ->
-                if (cursor.moveToFirst()) cursor.getString(0) else null
-            }
-    }.getOrNull()
-        ?: uri.lastPathSegment
+    withContext(dispatcher) {
+        try {
+            context.contentResolver
+                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx) else null
+                    } else {
+                        null
+                    }
+                } ?: uri.lastPathSegment
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            uri.lastPathSegment
+        }
+    }
