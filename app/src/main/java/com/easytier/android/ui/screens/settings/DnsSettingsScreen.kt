@@ -47,7 +47,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -222,7 +221,7 @@ internal fun DnsSettingsContent(
     var localServers by remember { mutableStateOf(dnsServers) }
     var draggingServer by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    val rowHeights = remember { mutableStateMapOf<String, Int>() }
+    val rowHeights = remember { mutableMapOf<String, Int>() }
 
     LaunchedEffect(dnsServers, draggingServer) {
         if (draggingServer == null) {
@@ -350,7 +349,7 @@ internal fun DnsSettingsContent(
                                     ServerRow(
                                         server = server,
                                         isDragging = isDragging,
-                                        dragOffsetY = if (isDragging) dragOffsetY else 0f,
+                                        dragOffsetYProvider = { dragOffsetY },
                                         dragHandleModifier = dragModifier,
                                         onMeasured = { height -> rowHeights[server] = height },
                                         onEdit = { editingIndex = index },
@@ -896,7 +895,7 @@ internal fun formatHostsBatchSkippedMessage(
 internal fun ServerRow(
     server: String,
     isDragging: Boolean,
-    dragOffsetY: Float,
+    dragOffsetYProvider: () -> Float,
     dragHandleModifier: Modifier,
     onMeasured: (Int) -> Unit,
     onEdit: () -> Unit,
@@ -952,7 +951,7 @@ internal fun ServerRow(
                 .zIndex(if (isDragging) 1f else 0f)
                 .onSizeChanged { onMeasured(it.height) }
                 .graphicsLayer {
-                    translationY = dragOffsetY
+                    translationY = if (isDragging) dragOffsetYProvider() else 0f
                     scaleX = if (isDragging) 1.015f else 1f
                     scaleY = if (isDragging) 1.015f else 1f
                 },

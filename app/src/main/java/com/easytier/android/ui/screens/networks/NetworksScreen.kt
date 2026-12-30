@@ -79,7 +79,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1335,7 +1334,7 @@ internal fun NetworksScreenContent(
     var localNetworks by remember { mutableStateOf(displayedNetworks) }
     var draggingNetworkId by remember { mutableStateOf<String?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    val rowHeights = remember { mutableStateMapOf<String, Int>() }
+    val rowHeights = remember { mutableMapOf<String, Int>() }
 
     LaunchedEffect(displayedNetworks, draggingNetworkId) {
         if (draggingNetworkId == null) {
@@ -1849,7 +1848,6 @@ internal fun NetworksScreenContent(
                                     } else {
                                         null
                                     }
-                                val rowDragOffsetY = if (isDragging) dragOffsetY else 0f
                                 GroupedListItemSurface(
                                     isFirst = isFirst,
                                     isLast = isLast,
@@ -1858,7 +1856,7 @@ internal fun NetworksScreenContent(
                                             .zIndex(if (isDragging) 1f else 0f)
                                             .onSizeChanged { rowHeights[network.id] = it.height }
                                             .graphicsLayer {
-                                                translationY = rowDragOffsetY
+                                                translationY = if (isDragging) dragOffsetY else 0f
                                                 scaleX = if (isDragging) 1.015f else 1f
                                                 scaleY = if (isDragging) 1.015f else 1f
                                             },
