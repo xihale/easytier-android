@@ -1,8 +1,5 @@
 package com.easytier.android.core.vpn
 
-import android.annotation.SuppressLint
-import android.app.PendingIntent
-import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -11,7 +8,6 @@ import android.service.quicksettings.TileService
 import android.util.Log
 import android.widget.Toast
 import com.easytier.android.EasyTierApp
-import com.easytier.android.MainActivity
 import com.easytier.android.R
 import com.easytier.android.data.model.SavedNetwork
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -111,25 +107,14 @@ class QuickSettingsTileService : TileService() {
         app.applicationScope.launch {
             val container = app.container
             val settings = container.settingsRepository.settings.first()
-            if (container.appLockManager.shouldBlockQuickControl(settings)) {
-                Log.d(TAG, "onClick: blocked by app lock quick-control guard")
-                val unlockIntent =
-                    Intent(this@QuickSettingsTileService, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    }
-                startActivityAndCollapseCompat(
-                    intent = unlockIntent,
+            if (blockQuickControlIfAppLocked(
+                    container = container,
+                    settings = settings,
                     requestCode = OPEN_APP_REQUEST_CODE,
-                    failureLogMessage = "拉起应用解锁失败",
+                    logTag = TAG,
+                    mainHandler = mainHandler,
                 )
-                mainHandler.post {
-                    Toast
-                        .makeText(
-                            applicationContext,
-                            R.string.security_quick_control_locked_toast,
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                }
+            ) {
                 return@launch
             }
             val existingController =
@@ -150,18 +135,14 @@ class QuickSettingsTileService : TileService() {
                     .filter { it.enabled }
             if (enabled.isEmpty()) {
                 Log.d(TAG, "启动取消：没有勾选的网络")
-                val launchIntent =
-                    Intent(this@QuickSettingsTileService, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    }
-                startActivityAndCollapseCompat(
-                    intent = launchIntent,
+                launchActivityAndShowToast(
+                    intent = createMainActivityLaunchIntent(),
                     requestCode = OPEN_APP_REQUEST_CODE,
+                    logTag = TAG,
                     failureLogMessage = "拉起应用勾选网络失败",
+                    mainHandler = mainHandler,
+                    toastResId = R.string.tile_no_network,
                 )
-                mainHandler.post {
-                    Toast.makeText(applicationContext, R.string.tile_no_network, Toast.LENGTH_SHORT).show()
-                }
                 update(resolveQuickTileViewState(TileRuntimeContext(), emptyList()))
                 return@launch
             }
@@ -204,41 +185,15 @@ class QuickSettingsTileService : TileService() {
 
     /** 拉起内部授权跳板申请系统 VPN 授权，通过后自动继续启动服务。 */
     private fun requestPermissionInApp() {
-        startActivityAndCollapseCompat(
+        launchActivityAndShowToast(
             intent = VpnGrantTrampolineActivity.createIntent(this),
             requestCode = VPN_GRANT_REQUEST_CODE,
+            logTag = TAG,
             failureLogMessage = "拉起应用申请 VPN 授权失败",
+            mainHandler = mainHandler,
+            toastResId = R.string.tile_need_vpn_permission,
+            toastDuration = Toast.LENGTH_LONG,
         )
-        mainHandler.post {
-            Toast.makeText(applicationContext, R.string.tile_need_vpn_permission, Toast.LENGTH_LONG).show()
-        }
-    }
-
-    private fun startActivityAndCollapseCompat(
-        intent: Intent,
-        requestCode: Int,
-        failureLogMessage: String,
-    ) {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val pendingIntent =
-                    PendingIntent.getActivity(
-                        this,
-                        requestCode,
-                        intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                    )
-                startActivityAndCollapse(pendingIntent)
-            } else {
-                startActivityAndCollapseLegacy(intent)
-            }
-        }.onFailure { Log.e(TAG, failureLogMessage, it) }
-    }
-
-    @Suppress("DEPRECATION")
-    @SuppressLint("StartActivityAndCollapseDeprecated")
-    private fun startActivityAndCollapseLegacy(intent: Intent) {
-        startActivityAndCollapse(intent)
     }
 
     /** 根据纯视图模型刷新磁贴状态、标题、副标题与无障碍描述。 */

@@ -1,7 +1,5 @@
 package com.easytier.android.core.vpn
 
-import android.annotation.SuppressLint
-import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Intent
 import android.os.Build
@@ -10,10 +8,8 @@ import android.os.Looper
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
-import android.widget.Toast
 import androidx.annotation.StringRes
 import com.easytier.android.EasyTierApp
-import com.easytier.android.MainActivity
 import com.easytier.android.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.combine
@@ -89,25 +85,14 @@ class AutoTunnelTileService : TileService() {
             val container = app.container
             val repo = container.settingsRepository
             val current = repo.settings.first()
-            if (container.appLockManager.shouldBlockQuickControl(current)) {
-                Log.d(TAG, "onClick: blocked by app lock quick-control guard")
-                val unlockIntent =
-                    Intent(this@AutoTunnelTileService, MainActivity::class.java).apply {
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                    }
-                startActivityAndCollapseCompat(
-                    intent = unlockIntent,
+            if (blockQuickControlIfAppLocked(
+                    container = container,
+                    settings = current,
                     requestCode = OPEN_APP_REQUEST_CODE,
-                    failureLogMessage = "拉起应用解锁失败",
+                    logTag = TAG,
+                    mainHandler = mainHandler,
                 )
-                mainHandler.post {
-                    Toast
-                        .makeText(
-                            applicationContext,
-                            R.string.security_quick_control_locked_toast,
-                            Toast.LENGTH_SHORT,
-                        ).show()
-                }
+            ) {
                 return@launch
             }
             val savedNetworks = container.networksRepository.networks.first()
@@ -117,50 +102,35 @@ class AutoTunnelTileService : TileService() {
             if (nextEnabled) {
                 if (!hasEffectiveAutoTunnelTarget(current, savedNetworks)) {
                     Log.d(TAG, "onClick: blocked enabling auto-tunnel (no effective target network)")
-                    val launchIntent =
-                        Intent(this@AutoTunnelTileService, MainActivity::class.java).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        }
-                    startActivityAndCollapseCompat(
-                        intent = launchIntent,
+                    launchActivityAndShowToast(
+                        intent = createMainActivityLaunchIntent(),
                         requestCode = OPEN_APP_REQUEST_CODE,
+                        logTag = TAG,
                         failureLogMessage = "拉起应用勾选网络失败",
+                        mainHandler = mainHandler,
+                        toastResId = R.string.auto_tunnel_tile_toast_no_network,
                     )
-                    mainHandler.post {
-                        Toast
-                            .makeText(
-                                applicationContext,
-                                R.string.auto_tunnel_tile_toast_no_network,
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                    }
                     update(AutoTunnelReadiness.NO_ENABLED_NETWORK)
                     return@launch
                 }
                 if (!hasAnyAutoTunnelTrigger(current)) {
                     Log.d(TAG, "onClick: blocked enabling auto-tunnel (no triggers enabled)")
                     val settingsIntent =
-                        Intent(this@AutoTunnelTileService, MainActivity::class.java).apply {
+                        createMainActivityLaunchIntent().apply {
                             action = TileService.ACTION_QS_TILE_PREFERENCES
                             putExtra(
                                 Intent.EXTRA_COMPONENT_NAME,
                                 ComponentName(this@AutoTunnelTileService, AutoTunnelTileService::class.java),
                             )
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                         }
-                    startActivityAndCollapseCompat(
+                    launchActivityAndShowToast(
                         intent = settingsIntent,
                         requestCode = OPEN_AUTO_TUNNEL_SETTINGS_REQUEST_CODE,
+                        logTag = TAG,
                         failureLogMessage = "拉起自动隧道设置页失败",
+                        mainHandler = mainHandler,
+                        toastResId = R.string.auto_tunnel_tile_toast_no_triggers,
                     )
-                    mainHandler.post {
-                        Toast
-                            .makeText(
-                                applicationContext,
-                                R.string.auto_tunnel_tile_toast_no_triggers,
-                                Toast.LENGTH_SHORT,
-                            ).show()
-                    }
                     update(AutoTunnelReadiness.NO_TRIGGERS_ENABLED)
                     return@launch
                 }
@@ -183,33 +153,6 @@ class AutoTunnelTileService : TileService() {
                 ),
             )
         }
-    }
-
-    private fun startActivityAndCollapseCompat(
-        intent: Intent,
-        requestCode: Int,
-        failureLogMessage: String,
-    ) {
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val pendingIntent =
-                    PendingIntent.getActivity(
-                        this,
-                        requestCode,
-                        intent,
-                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-                    )
-                startActivityAndCollapse(pendingIntent)
-            } else {
-                startActivityAndCollapseLegacy(intent)
-            }
-        }.onFailure { Log.e(TAG, failureLogMessage, it) }
-    }
-
-    @Suppress("DEPRECATION")
-    @SuppressLint("StartActivityAndCollapseDeprecated")
-    private fun startActivityAndCollapseLegacy(intent: Intent) {
-        startActivityAndCollapse(intent)
     }
 
     private fun update(readiness: AutoTunnelReadiness) {
