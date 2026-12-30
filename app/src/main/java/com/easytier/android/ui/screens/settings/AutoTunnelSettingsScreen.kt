@@ -660,22 +660,32 @@ internal fun AutoTunnelSettingsContent(
         }
 
     val activeTrustedWifiSsid =
-        currentWifiSsid?.takeIf { ssid ->
-            isTrustedWifiSsid(
-                ssid = ssid,
-                rules = settings.trustedWifiSsids,
-                useWildcards = settings.autoTunnelUseWildcards,
-            )
+        remember(currentWifiSsid, settings.trustedWifiSsids, settings.autoTunnelUseWildcards) {
+            currentWifiSsid?.takeIf { ssid ->
+                isTrustedWifiSsid(
+                    ssid = ssid,
+                    rules = settings.trustedWifiSsids,
+                    useWildcards = settings.autoTunnelUseWildcards,
+                )
+            }
         }
 
-    val sortedSsids =
+    val (matchedRules, sortedSsids) =
         remember(settings.trustedWifiSsids, activeTrustedWifiSsid, settings.autoTunnelUseWildcards) {
-            settings.trustedWifiSsids.sortedWith(
-                compareByDescending<String> { rule ->
-                    activeTrustedWifiSsid != null &&
+            val matched =
+                if (activeTrustedWifiSsid == null) {
+                    emptySet()
+                } else {
+                    settings.trustedWifiSsids.filterTo(HashSet()) { rule ->
                         matchesTrustedWifiRule(activeTrustedWifiSsid, rule, settings.autoTunnelUseWildcards)
-                }.thenBy { it.lowercase() },
-            )
+                    }
+                }
+            val sorted =
+                settings.trustedWifiSsids.sortedWith(
+                    compareByDescending<String> { rule -> rule in matched }
+                        .thenBy { it.lowercase() },
+                )
+            matched to sorted
         }
 
     val readiness =
@@ -868,9 +878,7 @@ internal fun AutoTunnelSettingsContent(
                 } else {
                     sortedSsids.forEachIndexed { index, ssid ->
                         val isExclusion = isExclusionWifiRule(ssid, settings.autoTunnelUseWildcards)
-                        val isConnectedNow =
-                            activeTrustedWifiSsid != null &&
-                                matchesTrustedWifiRule(activeTrustedWifiSsid, ssid, settings.autoTunnelUseWildcards)
+                        val isConnectedNow = ssid in matchedRules
                         val matchedCurrentSsid =
                             if (isConnectedNow && ssid != activeTrustedWifiSsid) {
                                 activeTrustedWifiSsid
@@ -1673,7 +1681,10 @@ private fun AutoTunnelNetworkStatusCard(
     val statusColors = LocalStatusColors.current
     val isWifi = networkState.transport == NetworkTransport.WIFI
     val displaySsid = networkState.normalizedSsid
-    val isTrusted = isWifi && displaySsid != null && isTrustedWifiSsid(displaySsid, trustedWifiSsids, useWildcards)
+    val isTrusted =
+        remember(isWifi, displaySsid, trustedWifiSsids, useWildcards) {
+            isWifi && displaySsid != null && isTrustedWifiSsid(displaySsid, trustedWifiSsids, useWildcards)
+        }
     val needsSetup = isWifi && !permissionState.isReady
 
     val transportIcon =
