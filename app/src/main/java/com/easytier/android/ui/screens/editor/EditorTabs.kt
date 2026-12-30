@@ -138,8 +138,6 @@ internal class EditorFieldBringIntoViewRegistry {
     }
 
     operator fun get(fieldKey: String): BringIntoViewRequester? = requesters[fieldKey]
-
-    internal fun registeredKeys(): Set<String> = requesters.keys.toSet()
 }
 
 @Composable

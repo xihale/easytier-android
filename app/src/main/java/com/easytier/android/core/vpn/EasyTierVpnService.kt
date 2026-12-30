@@ -320,11 +320,11 @@ class EasyTierVpnService : VpnService() {
                     text =
                         formatRunningNotificationText(
                             activeNetworkNames = activeNames,
-                            fallbackInstanceName = activeSpec!!.displayName,
+                            fallbackInstanceName = activeSpec.displayName,
                             exitNodeLabel = activeExitNodeLabel,
                             trafficSummary = activeTrafficSummary,
                         ),
-                    sessionStartWallClockMs = activeSessionStartMs ?: controller?.currentSessionStartWallClockMs(),
+                    sessionStartWallClockMs = activeSessionStartMs ?: controller.currentSessionStartWallClockMs(),
                     includeReconnectAction = true,
                 )
                 return START_STICKY

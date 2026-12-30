@@ -33,6 +33,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -58,6 +59,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
@@ -700,54 +702,24 @@ private fun CreateBackupTabContent(
         UnencryptedWarningBanner(hasSecrets = summary.hasNetworkSecrets)
     }
 
-    if (errorMessage != null) {
-        Spacer(Modifier.height(10.dp))
-        Text(
-            text = errorMessage,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.error,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        )
-    }
+    BackupInlineErrorText(errorMessage)
 
     Spacer(Modifier.height(20.dp))
 
-    Button(
+    BackupPrimaryActionButton(
+        text =
+            stringResource(
+                if (encryptWithPassword) {
+                    R.string.backup_action_save_encrypted
+                } else {
+                    R.string.backup_action_save_unencrypted
+                },
+            ),
+        isBusy = isBusy,
         onClick = onSaveClick,
-        enabled = !isBusy,
-        shape = CircleShape,
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .heightIn(min = 50.dp),
-    ) {
-        if (isBusy) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(18.dp),
-                strokeWidth = 2.dp,
-                color = MaterialTheme.colorScheme.onPrimary,
-            )
-            Spacer(Modifier.width(8.dp))
-        } else {
-            Icon(
-                imageVector = if (encryptWithPassword) AppIcons.Lock else AppIcons.Save,
-                contentDescription = null,
-                modifier = Modifier.size(18.dp),
-            )
-            Spacer(Modifier.width(8.dp))
-        }
-        Text(
-            text =
-                stringResource(
-                    if (encryptWithPassword) {
-                        R.string.backup_action_save_encrypted
-                    } else {
-                        R.string.backup_action_save_unencrypted
-                    },
-                ),
-            style = MaterialTheme.typography.labelLarge,
-        )
-    }
+        modifier = Modifier.fillMaxWidth(),
+        icon = if (encryptWithPassword) AppIcons.Lock else AppIcons.Save,
+    )
 }
 
 @Composable
@@ -781,29 +753,52 @@ private fun IncludedInBackupCard(
                 )
             }
         }
-    val splitLine =
-        when (summary.splitTunnelMode) {
-            SplitTunnelMode.Exclude -> {
-                pluralStringResource(
-                    R.plurals.backup_included_split_tunnel_exclude,
-                    summary.splitTunnelAppCount,
-                    summary.splitTunnelAppCount,
-                )
-            }
 
-            SplitTunnelMode.Include -> {
+    BackupChecklistCard(
+        title = stringResource(R.string.backup_included_title),
+        items =
+            listOf(
+                networksLine,
                 pluralStringResource(
-                    R.plurals.backup_included_split_tunnel_include,
-                    summary.splitTunnelAppCount,
-                    summary.splitTunnelAppCount,
-                )
-            }
+                    R.plurals.backup_included_auto_tunnel,
+                    summary.trustedWifiCount,
+                    summary.trustedWifiCount,
+                ),
+                splitTunnelSummaryLine(summary),
+                stringResource(R.string.backup_included_preferences),
+            ),
+    )
+}
 
-            SplitTunnelMode.Off -> {
-                stringResource(R.string.backup_included_split_tunnel_off)
-            }
+@Composable
+private fun splitTunnelSummaryLine(summary: BackupSummary): String =
+    when (summary.splitTunnelMode) {
+        SplitTunnelMode.Exclude -> {
+            pluralStringResource(
+                R.plurals.backup_included_split_tunnel_exclude,
+                summary.splitTunnelAppCount,
+                summary.splitTunnelAppCount,
+            )
         }
 
+        SplitTunnelMode.Include -> {
+            pluralStringResource(
+                R.plurals.backup_included_split_tunnel_include,
+                summary.splitTunnelAppCount,
+                summary.splitTunnelAppCount,
+            )
+        }
+
+        SplitTunnelMode.Off -> {
+            stringResource(R.string.backup_included_split_tunnel_off)
+        }
+    }
+
+@Composable
+private fun BackupChecklistCard(
+    title: String,
+    items: List<String>,
+) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -815,22 +810,66 @@ private fun IncludedInBackupCard(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = stringResource(R.string.backup_included_title),
+                text = title,
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
             )
-            ChecklistItem(networksLine)
-            ChecklistItem(
-                pluralStringResource(
-                    R.plurals.backup_included_auto_tunnel,
-                    summary.trustedWifiCount,
-                    summary.trustedWifiCount,
-                ),
-            )
-            ChecklistItem(splitLine)
-            ChecklistItem(stringResource(R.string.backup_included_preferences))
+            items.forEach { item ->
+                ChecklistItem(item)
+            }
         }
+    }
+}
+
+@Composable
+private fun BackupInlineErrorText(errorMessage: String?) {
+    if (errorMessage != null) {
+        Spacer(Modifier.height(10.dp))
+        Text(
+            text = errorMessage,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    }
+}
+
+@Composable
+private fun BackupPrimaryActionButton(
+    text: String,
+    isBusy: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    colors: ButtonColors = ButtonDefaults.buttonColors(),
+) {
+    Button(
+        onClick = onClick,
+        enabled = !isBusy,
+        shape = CircleShape,
+        colors = colors,
+        modifier = modifier.heightIn(min = 50.dp),
+    ) {
+        if (isBusy) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(18.dp),
+                strokeWidth = 2.dp,
+                color = colors.contentColor,
+            )
+            Spacer(Modifier.width(8.dp))
+        } else if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+        )
     }
 }
 
@@ -986,61 +1025,22 @@ internal fun RestoreBackupTabContent(
 
             Spacer(Modifier.height(12.dp))
 
-            Surface(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLowest,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Text(
-                        text = stringResource(R.string.backup_preview_title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    ChecklistItem(
+            BackupChecklistCard(
+                title = stringResource(R.string.backup_preview_title),
+                items =
+                    listOf(
                         pluralStringResource(
                             R.plurals.backup_preview_networks,
                             summary.networkCount,
                             summary.networkCount,
                             summary.enabledNetworkCount,
                         ),
-                    )
-                    ChecklistItem(
                         pluralStringResource(
                             R.plurals.backup_included_auto_tunnel,
                             summary.trustedWifiCount,
                             summary.trustedWifiCount,
                         ),
-                    )
-                    val splitLine =
-                        when (summary.splitTunnelMode) {
-                            SplitTunnelMode.Exclude -> {
-                                pluralStringResource(
-                                    R.plurals.backup_included_split_tunnel_exclude,
-                                    summary.splitTunnelAppCount,
-                                    summary.splitTunnelAppCount,
-                                )
-                            }
-
-                            SplitTunnelMode.Include -> {
-                                pluralStringResource(
-                                    R.plurals.backup_included_split_tunnel_include,
-                                    summary.splitTunnelAppCount,
-                                    summary.splitTunnelAppCount,
-                                )
-                            }
-
-                            SplitTunnelMode.Off -> {
-                                stringResource(R.string.backup_included_split_tunnel_off)
-                            }
-                        }
-                    ChecklistItem(splitLine)
-                    ChecklistItem(
+                        splitTunnelSummaryLine(summary),
                         stringResource(
                             R.string.backup_preview_dns_hosts,
                             pluralStringResource(
@@ -1054,9 +1054,8 @@ internal fun RestoreBackupTabContent(
                                 summary.customHostsCount,
                             ),
                         ),
-                    )
-                }
-            }
+                    ),
+            )
 
             if (serviceActive) {
                 Spacer(Modifier.height(12.dp))
@@ -1067,15 +1066,7 @@ internal fun RestoreBackupTabContent(
                 )
             }
 
-            if (errorMessage != null) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
+            BackupInlineErrorText(errorMessage)
 
             Spacer(Modifier.height(20.dp))
 
@@ -1091,30 +1082,17 @@ internal fun RestoreBackupTabContent(
                 ) {
                     Text(stringResource(R.string.common_cancel))
                 }
-                Button(
+                BackupPrimaryActionButton(
+                    text = stringResource(R.string.backup_action_confirm_restore),
+                    isBusy = isBusy,
                     onClick = onConfirmRestore,
-                    enabled = !isBusy,
-                    shape = CircleShape,
+                    modifier = Modifier.weight(1f),
                     colors =
                         ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError,
                         ),
-                    modifier =
-                        Modifier
-                            .weight(1f)
-                            .heightIn(min = 50.dp),
-                ) {
-                    if (isBusy) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onError,
-                        )
-                        Spacer(Modifier.width(8.dp))
-                    }
-                    Text(stringResource(R.string.backup_action_confirm_restore))
-                }
+                )
             }
         }
 
@@ -1180,44 +1158,17 @@ internal fun RestoreBackupTabContent(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            if (errorMessage != null) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
+            BackupInlineErrorText(errorMessage)
 
             Spacer(Modifier.height(20.dp))
 
-            Button(
+            BackupPrimaryActionButton(
+                text = stringResource(R.string.backup_action_unlock_preview),
+                isBusy = isBusy,
                 onClick = onUnlockClick,
-                enabled = !isBusy,
-                shape = CircleShape,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp),
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                } else {
-                    Icon(
-                        imageVector = AppIcons.LockOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(stringResource(R.string.backup_action_unlock_preview))
-            }
+                modifier = Modifier.fillMaxWidth(),
+                icon = AppIcons.LockOpen,
+            )
         }
 
         else -> {
@@ -1234,44 +1185,17 @@ internal fun RestoreBackupTabContent(
                 )
             }
 
-            if (errorMessage != null) {
-                Spacer(Modifier.height(10.dp))
-                Text(
-                    text = errorMessage,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                )
-            }
+            BackupInlineErrorText(errorMessage)
 
             Spacer(Modifier.height(20.dp))
 
-            Button(
+            BackupPrimaryActionButton(
+                text = stringResource(R.string.backup_action_choose_file),
+                isBusy = isBusy,
                 onClick = onChooseFile,
-                enabled = !isBusy,
-                shape = CircleShape,
-                modifier =
-                    Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 50.dp),
-            ) {
-                if (isBusy) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.onPrimary,
-                    )
-                    Spacer(Modifier.width(8.dp))
-                } else {
-                    Icon(
-                        imageVector = AppIcons.FolderOpen,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
-                }
-                Text(stringResource(R.string.backup_action_choose_file))
-            }
+                modifier = Modifier.fillMaxWidth(),
+                icon = AppIcons.FolderOpen,
+            )
         }
     }
 }

@@ -1,5 +1,13 @@
 package com.easytier.android.ui.screens.settings
 
+import android.Manifest
+import android.app.Activity
+import androidx.activity.compose.LocalActivity
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.result.ActivityResultRegistry
+import androidx.activity.result.ActivityResultRegistryOwner
+import androidx.activity.result.contract.ActivityResultContract
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -13,16 +21,24 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.core.app.ActivityOptionsCompat
+import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.core.vpn.AutoTunnelNetworkState
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
+import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.ui.theme.EasyTierTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
@@ -569,4 +585,155 @@ class AutoTunnelSettingsComposeTest {
             .onNodeWithText("No network selected · Auto-tunnel cannot connect")
             .assertIsDisplayed()
     }
+
+    @Test
+    fun `foreground location denial shows permanent denial fallback when LocalActivity is null`() {
+        val rationaleCalls = mutableListOf<Pair<Activity, String>>()
+        val registryOwner =
+            fakeActivityResultRegistryOwner {
+                mapOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION to false,
+                    Manifest.permission.ACCESS_COARSE_LOCATION to false,
+                )
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalActivity provides null,
+                    LocalActivityResultRegistryOwner provides registryOwner,
+                ) {
+                    AutoTunnelSettingsScreen(
+                        vm = createTestViewModel(),
+                        onBack = {},
+                        ioDispatcher = Dispatchers.Unconfined,
+                        liveNetworkStateFlow = MutableStateFlow(null),
+                        readPermissionState = { WifiLocationPermissionState.DENIED },
+                        readCurrentWifiSsid = { null },
+                        readCurrentNetworkState = { AutoTunnelNetworkState() },
+                        shouldShowPermissionRationale = { activity, permission ->
+                            rationaleCalls.add(activity to permission)
+                            true
+                        },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Grant location access").performScrollTo().performClick()
+
+        assertTrue(rationaleCalls.isEmpty())
+        composeRule
+            .onNodeWithText("Location permission is blocked. Enable it in app settings.")
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `background location denial shows permanent denial fallback when LocalActivity is null`() {
+        val rationaleCalls = mutableListOf<Pair<Activity, String>>()
+        val registryOwner = fakeActivityResultRegistryOwner { false }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalActivity provides null,
+                    LocalActivityResultRegistryOwner provides registryOwner,
+                ) {
+                    AutoTunnelSettingsScreen(
+                        vm = createTestViewModel(),
+                        onBack = {},
+                        ioDispatcher = Dispatchers.Unconfined,
+                        liveNetworkStateFlow = MutableStateFlow(null),
+                        readPermissionState = { WifiLocationPermissionState.FOREGROUND_ONLY },
+                        readCurrentWifiSsid = { null },
+                        readCurrentNetworkState = { AutoTunnelNetworkState() },
+                        shouldShowPermissionRationale = { activity, permission ->
+                            rationaleCalls.add(activity to permission)
+                            true
+                        },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Allow all the time").performScrollTo().performClick()
+
+        assertTrue(rationaleCalls.isEmpty())
+        composeRule
+            .onNodeWithText("Location permission is blocked. Enable it in app settings.")
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `foreground location denial checks rationale with LocalActivity and skips fallback when rationale is true`() {
+        val hostActivity = Robolectric.buildActivity(Activity::class.java).create().get()
+        val rationaleCalls = mutableListOf<Pair<Activity, String>>()
+        val registryOwner =
+            fakeActivityResultRegistryOwner {
+                mapOf(
+                    Manifest.permission.ACCESS_FINE_LOCATION to false,
+                    Manifest.permission.ACCESS_COARSE_LOCATION to false,
+                )
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(
+                    LocalActivity provides hostActivity,
+                    LocalActivityResultRegistryOwner provides registryOwner,
+                ) {
+                    AutoTunnelSettingsScreen(
+                        vm = createTestViewModel(),
+                        onBack = {},
+                        ioDispatcher = Dispatchers.Unconfined,
+                        liveNetworkStateFlow = MutableStateFlow(null),
+                        readPermissionState = { WifiLocationPermissionState.DENIED },
+                        readCurrentWifiSsid = { null },
+                        readCurrentNetworkState = { AutoTunnelNetworkState() },
+                        shouldShowPermissionRationale = { activity, permission ->
+                            rationaleCalls.add(activity to permission)
+                            true
+                        },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithText("Grant location access").performScrollTo().performClick()
+
+        assertEquals(1, rationaleCalls.size)
+        assertSame(hostActivity, rationaleCalls.single().first)
+        assertEquals(Manifest.permission.ACCESS_FINE_LOCATION, rationaleCalls.single().second)
+        composeRule
+            .onNodeWithText("Location permission is blocked. Enable it in app settings.")
+            .assertDoesNotExist()
+    }
+
+    private fun createTestViewModel(): SettingsViewModel =
+        SettingsViewModel(
+            repoProvider = { SettingsRepository(ApplicationProvider.getApplicationContext()) },
+            apkUpdaterProvider = { error("apkUpdaterProvider not used in test") },
+            checkUpdateAction = { error("checkUpdateAction not used in test") },
+            recordUpdateCheckAction = { _, _, _ -> },
+            ioDispatcher = Dispatchers.Unconfined,
+            serviceRunningProvider = { MutableStateFlow(false) },
+            networksFlowProvider = { MutableStateFlow(emptyList()) },
+            backupRestoreManagerProvider = { error("backupRestoreManagerProvider not used in test") },
+        )
+
+    private fun fakeActivityResultRegistryOwner(resultProvider: () -> Any?): ActivityResultRegistryOwner =
+        object : ActivityResultRegistryOwner {
+            override val activityResultRegistry: ActivityResultRegistry =
+                object : ActivityResultRegistry() {
+                    override fun <I, O> onLaunch(
+                        requestCode: Int,
+                        contract: ActivityResultContract<I, O>,
+                        input: I,
+                        options: ActivityOptionsCompat?,
+                    ) {
+                        @Suppress("UNCHECKED_CAST")
+                        dispatchResult(requestCode, resultProvider() as O)
+                    }
+                }
+        }
 }

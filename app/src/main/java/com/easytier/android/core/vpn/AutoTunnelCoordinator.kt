@@ -88,7 +88,6 @@ internal class AutoTunnelCoordinator(
     private var lastFingerprint: NetworkFingerprint? = null
     private var manualOverrideFingerprint: NetworkFingerprint? = null
     private var expectedVpnRunningFromAuto: Boolean? = null
-    private var expectedStartFingerprint: NetworkFingerprint? = null
     private var activeTargetNetworkId: String? = null
     private var expectedStartTargetNetworkId: String? = null
     private var inFlightStartTargetNetworkId: String? = null
@@ -237,7 +236,6 @@ internal class AutoTunnelCoordinator(
                     )
                 if (rechecked is AutoTunnelDecision.StopVpn && vpnRunning) {
                     expectedVpnRunningFromAuto = false
-                    expectedStartFingerprint = null
                     expectedStartTargetNetworkId = null
                     launchStopVpn()
                 }
@@ -256,7 +254,6 @@ internal class AutoTunnelCoordinator(
                 if (!event.started) {
                     if (expectedVpnRunningFromAuto == true) {
                         expectedVpnRunningFromAuto = null
-                        expectedStartFingerprint = null
                         expectedStartTargetNetworkId = null
                     }
                 } else {
@@ -264,7 +261,6 @@ internal class AutoTunnelCoordinator(
                     lastNotifiedBlockForTransition = null
                     if (vpnRunning && expectedVpnRunningFromAuto == true) {
                         expectedVpnRunningFromAuto = null
-                        expectedStartFingerprint = null
                         expectedStartTargetNetworkId = null
                     }
                     reconcile()
@@ -280,7 +276,6 @@ internal class AutoTunnelCoordinator(
             cancelTimersAndStart()
             manualOverrideFingerprint = null
             expectedVpnRunningFromAuto = null
-            expectedStartFingerprint = null
             activeTargetNetworkId = null
             expectedStartTargetNetworkId = null
             inFlightStartTargetNetworkId = null
@@ -352,7 +347,6 @@ internal class AutoTunnelCoordinator(
             val expected = expectedVpnRunningFromAuto
             if (expected != null && expected == running) {
                 expectedVpnRunningFromAuto = null
-                expectedStartFingerprint = null
                 expectedStartTargetNetworkId = null
             } else if (startVpnJob?.isActive == true && expected == true && !running) {
                 // 目标网络切换期间短暂出现 running=false，不应误判为用户手动覆盖
@@ -479,7 +473,6 @@ internal class AutoTunnelCoordinator(
                     return
                 }
                 expectedVpnRunningFromAuto = true
-                expectedStartFingerprint = currentFingerprint
                 expectedStartTargetNetworkId = desiredTarget
                 inFlightStartTargetNetworkId = desiredTarget
                 startVpnGen++

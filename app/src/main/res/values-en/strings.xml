@@ -204,7 +204,6 @@
     <string name="nat_easy_dec">Easy decrement</string>
 
     <!-- Status -->
-    <string name="status_empty_error">Instance error</string>
     <string name="status_empty_offline">No network connection</string>
     <string name="status_empty_offline_hint">Check that Wi-Fi or mobile data is turned on</string>
     <string name="status_offline_banner">No network connection. Waiting to reconnect…</string>

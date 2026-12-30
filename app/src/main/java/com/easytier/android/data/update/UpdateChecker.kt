@@ -337,12 +337,6 @@ internal fun resolveCachedResult(
     )
 }
 
-/** 解析 GitHub Release JSON 并校验 release.htmlUrl 与附件 URL 白名单。 */
-internal fun parseReleaseResponse(
-    response: String,
-    currentVersion: String,
-): UpdateCheckResult = parseReleaseResponseWithVersion(response, currentVersion).result
-
 internal fun parseReleaseResponseWithVersion(
     response: String,
     currentVersion: String,

@@ -6,6 +6,8 @@ import com.easytier.android.data.model.SplitTunnelOverride
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.NetworkSortMode
 import com.easytier.android.data.store.SplitTunnelMode
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,6 +19,10 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
+import kotlin.io.encoding.Base64
 
 class BackupArchiveCodecTest {
     private fun samplePayload(): BackupPayload {
@@ -316,5 +322,156 @@ class BackupArchiveCodecTest {
         assertNull(decoded.networks[0].backupRefId)
         assertEquals("legacy-mesh", decoded.networks[0].config.networkName)
         assertTrue(decoded.hasUnresolvableAutoTunnelMappings())
+    }
+
+    private fun buildEncryptedEnvelope(
+        saltB64: String,
+        ivB64: String,
+        bodyBytes: ByteArray = ByteArray(BackupArchiveCodec.GCM_TAG_BITS / 8),
+        kdfIterations: Int = 2_000,
+    ): ByteArray {
+        val header =
+            BackupEnvelopeHeader(
+                schemaVersion = BackupEnvelopeHeader.CURRENT_SCHEMA_VERSION,
+                encrypted = true,
+                cipher = BackupArchiveCodec.CIPHER_TRANSFORMATION,
+                kdf = BackupArchiveCodec.KDF_ALGORITHM,
+                kdfIterations = kdfIterations,
+                saltB64 = saltB64,
+                ivB64 = ivB64,
+                createdAt = 1_750_000_000_000L,
+                appVersion = "0.5.0",
+            )
+        val headerBytes = Json { encodeDefaults = true }.encodeToString(header).toByteArray(Charsets.UTF_8)
+        return ByteBuffer
+            .allocate(4 + 4 + headerBytes.size + bodyBytes.size)
+            .order(ByteOrder.BIG_ENDIAN)
+            .put("ETBK".toByteArray(Charsets.US_ASCII))
+            .putInt(headerBytes.size)
+            .put(headerBytes)
+            .put(bodyBytes)
+            .array()
+    }
+
+    @Test
+    fun `malformed salt_b64 or iv_b64 fails with BackupInvalidFormatException`() {
+        val validSaltB64 = Base64.encode(ByteArray(BackupArchiveCodec.SALT_BYTES) { it.toByte() })
+        val validIvB64 = Base64.encode(ByteArray(BackupArchiveCodec.IV_BYTES) { (it + 1).toByte() })
+
+        val badSaltArchive = buildEncryptedEnvelope(saltB64 = "not!valid@base64=====", ivB64 = validIvB64)
+        val badSaltResult = BackupArchiveCodec.decode(badSaltArchive, "test-pass".toCharArray())
+        assertTrue(badSaltResult.exceptionOrNull() is BackupInvalidFormatException)
+
+        val badIvArchive = buildEncryptedEnvelope(saltB64 = validSaltB64, ivB64 = "bad*iv*chars====")
+        val badIvResult = BackupArchiveCodec.decode(badIvArchive, "test-pass".toCharArray())
+        assertTrue(badIvResult.exceptionOrNull() is BackupInvalidFormatException)
+    }
+
+    @Test
+    fun `invalid base64 padding in header fails with BackupInvalidFormatException`() {
+        val validSaltB64 = Base64.encode(ByteArray(BackupArchiveCodec.SALT_BYTES) { it.toByte() })
+        val validIvB64 = Base64.encode(ByteArray(BackupArchiveCodec.IV_BYTES) { (it + 1).toByte() })
+
+        val invalidPaddingSamples =
+            listOf(
+                validSaltB64.trimEnd('='),
+                "AAAA=AAA",
+                "================",
+                "AAAAAAAAAAAAAAAA===",
+            )
+
+        for (invalidB64 in invalidPaddingSamples) {
+            val badSaltResult =
+                BackupArchiveCodec.decode(
+                    buildEncryptedEnvelope(saltB64 = invalidB64, ivB64 = validIvB64),
+                    "test-pass".toCharArray(),
+                )
+            assertTrue(
+                "Expected BackupInvalidFormatException for salt_b64='$invalidB64'",
+                badSaltResult.exceptionOrNull() is BackupInvalidFormatException,
+            )
+
+            val badIvResult =
+                BackupArchiveCodec.decode(
+                    buildEncryptedEnvelope(saltB64 = validSaltB64, ivB64 = invalidB64),
+                    "test-pass".toCharArray(),
+                )
+            assertTrue(
+                "Expected BackupInvalidFormatException for iv_b64='$invalidB64'",
+                badIvResult.exceptionOrNull() is BackupInvalidFormatException,
+            )
+        }
+    }
+
+    @Test
+    fun `whitespace-padded salt_b64 and iv_b64 in encrypted header decode cleanly`() {
+        val payload = samplePayload()
+        val salt = ByteArray(BackupArchiveCodec.SALT_BYTES) { (it * 3 + 1).toByte() }
+        val iv = ByteArray(BackupArchiveCodec.IV_BYTES) { (it * 5 + 2).toByte() }
+        val kdfIterations = 2_000
+        val passphrase = "whitespace-header-pass"
+
+        val jsonCodec = Json { encodeDefaults = true }
+        val normalizedPayload =
+            payload.copy(
+                schemaVersion = BackupEnvelopeHeader.CURRENT_SCHEMA_VERSION,
+                settings = payload.settings.normalized(),
+            )
+        val zipOut = ByteArrayOutputStream()
+        ZipOutputStream(zipOut).use { zos ->
+            zos.putNextEntry(ZipEntry(BackupArchiveCodec.PAYLOAD_ENTRY_NAME))
+            zos.write(jsonCodec.encodeToString(normalizedPayload).toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val zipBytes = zipOut.toByteArray()
+
+        val header =
+            BackupEnvelopeHeader(
+                schemaVersion = BackupEnvelopeHeader.CURRENT_SCHEMA_VERSION,
+                encrypted = true,
+                cipher = BackupArchiveCodec.CIPHER_TRANSFORMATION,
+                kdf = BackupArchiveCodec.KDF_ALGORITHM,
+                kdfIterations = kdfIterations,
+                saltB64 = "  ${Base64.encode(salt)}\n",
+                ivB64 = "\t${Base64.encode(iv)}  ",
+                createdAt = normalizedPayload.createdAt,
+                appVersion = normalizedPayload.appVersion,
+            )
+        val headerBytes = jsonCodec.encodeToString(header).toByteArray(Charsets.UTF_8)
+        val prefixAndHeader =
+            ByteBuffer
+                .allocate(4 + 4 + headerBytes.size)
+                .order(ByteOrder.BIG_ENDIAN)
+                .put("ETBK".toByteArray(Charsets.US_ASCII))
+                .putInt(headerBytes.size)
+                .put(headerBytes)
+                .array()
+
+        val keyBytes =
+            BackupArchiveCodec.deriveKeyPbkdf2HmacSha256(
+                passphrase = passphrase.toCharArray(),
+                salt = salt,
+                iterations = kdfIterations,
+                keyLengthBytes = BackupArchiveCodec.AES_KEY_BYTES,
+            )
+        val cipher = Cipher.getInstance(BackupArchiveCodec.CIPHER_TRANSFORMATION)
+        cipher.init(
+            Cipher.ENCRYPT_MODE,
+            SecretKeySpec(keyBytes, "AES"),
+            GCMParameterSpec(BackupArchiveCodec.GCM_TAG_BITS, iv),
+        )
+        cipher.updateAAD(prefixAndHeader)
+        val ciphertext = cipher.doFinal(zipBytes)
+
+        val archiveBytes = ByteArray(prefixAndHeader.size + ciphertext.size)
+        System.arraycopy(prefixAndHeader, 0, archiveBytes, 0, prefixAndHeader.size)
+        System.arraycopy(ciphertext, 0, archiveBytes, prefixAndHeader.size, ciphertext.size)
+
+        val (decodedHeader, decodedPayload) =
+            BackupArchiveCodec.decode(archiveBytes, passphrase.toCharArray()).getOrThrow()
+        assertTrue(decodedHeader.encrypted)
+        assertEquals(2, decodedPayload.networks.size)
+        assertEquals("super-secret-mesh-token-98765", decodedPayload.networks[0].config.networkSecret)
+        assertEquals(normalizedPayload.settings, decodedPayload.settings)
     }
 }
