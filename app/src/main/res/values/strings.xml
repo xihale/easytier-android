@@ -572,6 +572,7 @@
     <string name="settings_split_tunnel_summary_vpn_off_with_rule">未生效（VPN 模式已关闭）· %1$s</string>
     <string name="split_tunnel_vpn_off_banner">VPN 模式已关闭。您仍可预先配置分应用代理规则，开启 VPN 模式后将自动生效。</string>
     <string name="split_tunnel_live_rebuild_notice">规则已保存，VPN 隧道将自动刷新生效</string>
+    <string name="split_tunnel_bulk_live_rebuild_format">%1$s · VPN 将自动刷新</string>
     <string name="split_tunnel_cleared_snackbar">已清空所选应用</string>
     <string name="split_tunnel_mode_section">代理模式</string>
     <string name="split_tunnel_mode_off">关闭</string>
@@ -594,6 +595,12 @@
     <string name="split_tunnel_copy_from_network">从其他网络复制</string>
     <string name="split_tunnel_copy_from_network_desc">选择一个配置以复制其已选应用列表</string>
     <string name="split_tunnel_copy_source_global">全局默认</string>
+    <plurals name="split_tunnel_selected_visible_snackbar">
+        <item quantity="other">已选择 %1$d 个应用</item>
+    </plurals>
+    <plurals name="split_tunnel_deselected_visible_snackbar">
+        <item quantity="other">已取消选择 %1$d 个应用</item>
+    </plurals>
     <plurals name="split_tunnel_copied_snackbar">
         <item quantity="other">已复制 %1$d 个包名</item>
     </plurals>
@@ -601,7 +608,7 @@
         <item quantity="other">已粘贴 %1$d 个应用</item>
     </plurals>
     <plurals name="split_tunnel_pasted_with_skipped_snackbar">
-        <item quantity="other">已粘贴 %1$d 个应用（%2$d 个未安装）</item>
+        <item quantity="other">已粘贴 %1$d 个应用（已跳过 %2$d 项）</item>
     </plurals>
     <string name="split_tunnel_paste_empty_snackbar">剪贴板中没有有效的包名</string>
     <string name="split_tunnel_paste_none_installed_snackbar">粘贴的应用均未安装</string>
