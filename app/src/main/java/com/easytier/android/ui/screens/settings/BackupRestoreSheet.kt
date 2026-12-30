@@ -81,6 +81,7 @@ import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
+import com.easytier.android.util.toUserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -358,9 +359,14 @@ internal fun BackupRestoreSheet(
                                         exportUnlocked = true
                                         launchBackupCreation()
                                     },
-                                    onCancelledOrFailed = {
+                                    onCancelledOrFailed = { failure ->
                                         isAuthenticating = false
                                         isBusy = false
+                                        val message = failure.toUserMessage(resources)
+                                        if (message != null) {
+                                            haptics.reject()
+                                            createError = message
+                                        }
                                     },
                                 )
                             }

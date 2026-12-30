@@ -1051,6 +1051,11 @@
     <string name="biometric_reveal_secret_subtitle">Verify identity to view plaintext secret</string>
     <string name="biometric_export_title">Unlock configuration export</string>
     <string name="biometric_export_subtitle">Verify identity to view or export plaintext secrets</string>
+    <string name="biometric_auth_error_temporary_lockout">Too many attempts. Biometrics are temporarily locked; wait a moment and try again or use your device screen lock.</string>
+    <string name="biometric_auth_error_permanent_lockout">Biometrics are locked. Unlock with your device PIN, pattern, or password before trying again.</string>
+    <string name="biometric_auth_error_unavailable">Biometric or device credential verification is currently unavailable. Check your Android security settings.</string>
+    <string name="biometric_auth_error_generic">Authentication failed. Please try again.</string>
+    <string name="biometric_auth_error_generic_with_detail">Authentication failed: %1$s</string>
 
     <!-- VPN foreground service notifications -->
     <string name="vpn_channel_name">EasyTier VPN</string>

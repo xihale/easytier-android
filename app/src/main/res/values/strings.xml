@@ -1021,6 +1021,11 @@
     <string name="biometric_reveal_secret_subtitle">验证身份以显示明文密钥</string>
     <string name="biometric_export_title">解锁配置导出</string>
     <string name="biometric_export_subtitle">验证身份以查看或导出明文密钥</string>
+    <string name="biometric_auth_error_temporary_lockout">尝试次数过多，生物识别已暂时锁定，请稍后重试或使用设备锁屏密码</string>
+    <string name="biometric_auth_error_permanent_lockout">生物识别已锁定，请先使用设备锁屏密码解锁后再试</string>
+    <string name="biometric_auth_error_unavailable">当前无法使用生物识别或设备锁屏验证，请检查系统安全设置</string>
+    <string name="biometric_auth_error_generic">身份验证失败，请重试</string>
+    <string name="biometric_auth_error_generic_with_detail">身份验证失败：%1$s</string>
 
     <!-- VPN 前台服务通知 -->
     <string name="vpn_channel_name">EasyTier VPN</string>
