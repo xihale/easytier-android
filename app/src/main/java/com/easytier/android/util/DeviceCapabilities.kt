@@ -7,6 +7,10 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import androidx.activity.result.ActivityResultLauncher
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 
 /**
  * 判断当前设备是否运行在 Android TV / Leanback 电视形态下。
@@ -28,6 +32,18 @@ fun isTelevisionDevice(context: Context): Boolean {
 }
 
 /**
+ * 在 Compose 中按当前 [LocalContext] 与 UI 形态类型记忆电视设备检测结果，避免重组时重复触发同步 Binder IPC。
+ */
+@Composable
+fun rememberIsTelevisionDevice(): Boolean {
+    val context = LocalContext.current
+    val uiModeType = LocalConfiguration.current.uiMode and Configuration.UI_MODE_TYPE_MASK
+    return remember(context, uiModeType) {
+        isTelevisionDevice(context)
+    }
+}
+
+/**
  * 检测设备是否具备可用相机硬件（电视盒子等无摄像头设备返回 false）。
  */
 fun hasCameraHardware(context: Context): Boolean =
@@ -36,6 +52,17 @@ fun hasCameraHardware(context: Context): Boolean =
         pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) ||
             pm.hasSystemFeature(PackageManager.FEATURE_CAMERA_EXTERNAL)
     }.getOrDefault(false)
+
+/**
+ * 在 Compose 中按当前 [LocalContext] 记忆相机硬件检测结果，避免重组时重复触发同步 Binder IPC。
+ */
+@Composable
+fun rememberHasCameraHardware(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        hasCameraHardware(context)
+    }
+}
 
 /**
  * 构建与 [androidx.activity.result.contract.ActivityResultContracts.OpenDocument] 一致的文档选择 Intent。

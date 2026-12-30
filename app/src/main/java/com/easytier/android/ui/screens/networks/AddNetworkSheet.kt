@@ -40,8 +40,8 @@ import com.easytier.android.R
 import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.components.dpadFocusRing
 import com.easytier.android.ui.icons.AppIcons
-import com.easytier.android.util.hasCameraHardware
 import com.easytier.android.util.isTelevisionDevice
+import com.easytier.android.util.rememberHasCameraHardware
 
 /**
  * 统一添加网络底部弹窗：手动创建、扫码、导入文件、从 URL 导入与粘贴 TOML 五个清晰入口。
@@ -55,7 +55,7 @@ internal fun AddNetworkSheet(
     onImportUrl: () -> Unit = {},
     onCreateManual: () -> Unit,
     onPasteToml: () -> Unit,
-    isCameraAvailable: Boolean = hasCameraHardware(LocalContext.current),
+    isCameraAvailable: Boolean = rememberHasCameraHardware(),
     onCameraUnavailable: (() -> Unit)? = null,
 ) {
     AppModalBottomSheet(
