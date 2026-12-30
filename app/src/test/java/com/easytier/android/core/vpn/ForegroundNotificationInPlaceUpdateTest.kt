@@ -502,7 +502,7 @@ class ForegroundNotificationInPlaceUpdateTest {
             val trafficUpdates = CopyOnWriteArrayList<Pair<String?, String?>>()
             val platform =
                 FakePlatformBridge(
-                    onUpdateVpnNotificationFull = { _, _, exitNodeLabel, _, trafficSummary ->
+                    onUpdateVpnNotification = { _, _, exitNodeLabel, _, trafficSummary ->
                         if (trafficSummary != null) {
                             trafficUpdates.add(exitNodeLabel to trafficSummary)
                             inCallbackLatch.countDown()

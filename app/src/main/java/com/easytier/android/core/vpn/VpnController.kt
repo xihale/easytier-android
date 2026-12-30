@@ -110,52 +110,28 @@ internal interface VpnServiceActions {
     fun startVpn(
         context: Context,
         spec: TunSpec,
+        activeNetworkNames: List<String> = listOf(spec.displayName),
+        activeExitNodeLabel: String? = null,
+        sessionStartWallClockMs: Long? = null,
+        trafficSummary: String? = null,
     )
 
-    fun startVpn(
-        context: Context,
-        spec: TunSpec,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String? = null,
-    ) = startVpn(context, spec)
-
-    fun startVpn(
-        context: Context,
-        spec: TunSpec,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String?,
-        sessionStartWallClockMs: Long?,
-        trafficSummary: String?,
-    ) = startVpn(context, spec, activeNetworkNames, activeExitNodeLabel)
-
     fun updateVpnNotification(
         context: Context,
         displayName: String,
         activeNetworkNames: List<String>,
         activeExitNodeLabel: String? = null,
+        sessionStartWallClockMs: Long? = null,
+        trafficSummary: String? = null,
     ) = Unit
-
-    fun updateVpnNotification(
-        context: Context,
-        displayName: String,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String?,
-        sessionStartWallClockMs: Long?,
-        trafficSummary: String?,
-    ) = updateVpnNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
 
     fun stopTun(context: Context)
 
     fun startForeground(
         context: Context,
         text: String,
+        sessionStartWallClockMs: Long? = null,
     )
-
-    fun startForeground(
-        context: Context,
-        text: String,
-        sessionStartWallClockMs: Long?,
-    ) = startForeground(context, text)
 
     fun updateForegroundNotification(
         context: Context,
@@ -171,18 +147,6 @@ private object DefaultVpnServiceActions : VpnServiceActions {
     override fun startVpn(
         context: Context,
         spec: TunSpec,
-    ) = EasyTierVpnService.start(context, spec)
-
-    override fun startVpn(
-        context: Context,
-        spec: TunSpec,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String?,
-    ) = EasyTierVpnService.start(context, spec, activeNetworkNames, activeExitNodeLabel)
-
-    override fun startVpn(
-        context: Context,
-        spec: TunSpec,
         activeNetworkNames: List<String>,
         activeExitNodeLabel: String?,
         sessionStartWallClockMs: Long?,
@@ -195,13 +159,6 @@ private object DefaultVpnServiceActions : VpnServiceActions {
         sessionStartWallClockMs = sessionStartWallClockMs,
         trafficSummary = trafficSummary,
     )
-
-    override fun updateVpnNotification(
-        context: Context,
-        displayName: String,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String?,
-    ) = EasyTierVpnService.updateNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
 
     override fun updateVpnNotification(
         context: Context,
@@ -224,13 +181,12 @@ private object DefaultVpnServiceActions : VpnServiceActions {
     override fun startForeground(
         context: Context,
         text: String,
-    ) = EasyTierForegroundService.start(context, text)
-
-    override fun startForeground(
-        context: Context,
-        text: String,
         sessionStartWallClockMs: Long?,
-    ) = EasyTierForegroundService.start(context, text, sessionStartWallClockMs = sessionStartWallClockMs)
+    ) = EasyTierForegroundService.start(
+        context = context,
+        text = text,
+        sessionStartWallClockMs = sessionStartWallClockMs,
+    )
 
     override fun updateForegroundNotification(
         context: Context,
@@ -289,44 +245,28 @@ enum class PackageReplaceRecoveryOutcome {
 internal interface VpnPlatformBridge : SleepAlarmScheduler {
     fun prepareVpn(): Intent?
 
-    fun startVpnTun(spec: TunSpec)
-
     fun startVpnTun(
         spec: TunSpec,
-        activeNetworkNames: List<String>,
+        activeNetworkNames: List<String> = listOf(spec.displayName),
         activeExitNodeLabel: String? = null,
-    ) = startVpnTun(spec)
-
-    fun startVpnTun(
-        spec: TunSpec,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String?,
-        sessionStartWallClockMs: Long?,
-        trafficSummary: String?,
-    ) = startVpnTun(spec, activeNetworkNames, activeExitNodeLabel)
+        sessionStartWallClockMs: Long? = null,
+        trafficSummary: String? = null,
+    )
 
     fun updateVpnNotification(
         displayName: String,
         activeNetworkNames: List<String>,
         activeExitNodeLabel: String? = null,
+        sessionStartWallClockMs: Long? = null,
+        trafficSummary: String? = null,
     ) = Unit
-
-    fun updateVpnNotification(
-        displayName: String,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String?,
-        sessionStartWallClockMs: Long?,
-        trafficSummary: String?,
-    ) = updateVpnNotification(displayName, activeNetworkNames, activeExitNodeLabel)
 
     fun stopVpnTun()
 
-    fun startForegroundService(text: String)
-
     fun startForegroundService(
         text: String,
-        sessionStartWallClockMs: Long?,
-    ) = startForegroundService(text)
+        sessionStartWallClockMs: Long? = null,
+    )
 
     fun updateForegroundNotification(
         text: String,
@@ -389,18 +329,6 @@ internal class AndroidVpnPlatformBridge(
 
     override fun prepareVpn(): Intent? = VpnService.prepare(context)
 
-    override fun startVpnTun(spec: TunSpec) {
-        EasyTierVpnService.start(context, spec)
-    }
-
-    override fun startVpnTun(
-        spec: TunSpec,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String?,
-    ) {
-        EasyTierVpnService.start(context, spec, activeNetworkNames, activeExitNodeLabel)
-    }
-
     override fun startVpnTun(
         spec: TunSpec,
         activeNetworkNames: List<String>,
@@ -416,14 +344,6 @@ internal class AndroidVpnPlatformBridge(
             sessionStartWallClockMs = sessionStartWallClockMs,
             trafficSummary = trafficSummary,
         )
-    }
-
-    override fun updateVpnNotification(
-        displayName: String,
-        activeNetworkNames: List<String>,
-        activeExitNodeLabel: String?,
-    ) {
-        EasyTierVpnService.updateNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
     }
 
     override fun updateVpnNotification(
@@ -447,15 +367,15 @@ internal class AndroidVpnPlatformBridge(
         EasyTierVpnService.stopTun(context)
     }
 
-    override fun startForegroundService(text: String) {
-        EasyTierForegroundService.start(context, text)
-    }
-
     override fun startForegroundService(
         text: String,
         sessionStartWallClockMs: Long?,
     ) {
-        EasyTierForegroundService.start(context, text, sessionStartWallClockMs = sessionStartWallClockMs)
+        EasyTierForegroundService.start(
+            context = context,
+            text = text,
+            sessionStartWallClockMs = sessionStartWallClockMs,
+        )
     }
 
     override fun updateForegroundNotification(
@@ -660,14 +580,6 @@ class VpnController internal constructor(
 
                 override fun prepareVpn(): Intent? = delegate.prepareVpn()
 
-                override fun startVpnTun(spec: TunSpec) = serviceActions.startVpn(context, spec)
-
-                override fun startVpnTun(
-                    spec: TunSpec,
-                    activeNetworkNames: List<String>,
-                    activeExitNodeLabel: String?,
-                ) = serviceActions.startVpn(context, spec, activeNetworkNames, activeExitNodeLabel)
-
                 override fun startVpnTun(
                     spec: TunSpec,
                     activeNetworkNames: List<String>,
@@ -675,19 +587,13 @@ class VpnController internal constructor(
                     sessionStartWallClockMs: Long?,
                     trafficSummary: String?,
                 ) = serviceActions.startVpn(
-                    context,
-                    spec,
-                    activeNetworkNames,
-                    activeExitNodeLabel,
-                    sessionStartWallClockMs,
-                    trafficSummary,
+                    context = context,
+                    spec = spec,
+                    activeNetworkNames = activeNetworkNames,
+                    activeExitNodeLabel = activeExitNodeLabel,
+                    sessionStartWallClockMs = sessionStartWallClockMs,
+                    trafficSummary = trafficSummary,
                 )
-
-                override fun updateVpnNotification(
-                    displayName: String,
-                    activeNetworkNames: List<String>,
-                    activeExitNodeLabel: String?,
-                ) = serviceActions.updateVpnNotification(context, displayName, activeNetworkNames, activeExitNodeLabel)
 
                 override fun updateVpnNotification(
                     displayName: String,
@@ -696,22 +602,24 @@ class VpnController internal constructor(
                     sessionStartWallClockMs: Long?,
                     trafficSummary: String?,
                 ) = serviceActions.updateVpnNotification(
-                    context,
-                    displayName,
-                    activeNetworkNames,
-                    activeExitNodeLabel,
-                    sessionStartWallClockMs,
-                    trafficSummary,
+                    context = context,
+                    displayName = displayName,
+                    activeNetworkNames = activeNetworkNames,
+                    activeExitNodeLabel = activeExitNodeLabel,
+                    sessionStartWallClockMs = sessionStartWallClockMs,
+                    trafficSummary = trafficSummary,
                 )
 
                 override fun stopVpnTun() = serviceActions.stopTun(context)
 
-                override fun startForegroundService(text: String) = serviceActions.startForeground(context, text)
-
                 override fun startForegroundService(
                     text: String,
                     sessionStartWallClockMs: Long?,
-                ) = serviceActions.startForeground(context, text, sessionStartWallClockMs)
+                ) = serviceActions.startForeground(
+                    context = context,
+                    text = text,
+                    sessionStartWallClockMs = sessionStartWallClockMs,
+                )
 
                 override fun updateForegroundNotification(
                     text: String,

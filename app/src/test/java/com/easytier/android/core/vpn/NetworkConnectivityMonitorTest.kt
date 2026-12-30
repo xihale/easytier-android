@@ -1334,6 +1334,10 @@ class NetworkConnectivityMonitorTest {
                     override fun startVpn(
                         context: Context,
                         spec: TunSpec,
+                        activeNetworkNames: List<String>,
+                        activeExitNodeLabel: String?,
+                        sessionStartWallClockMs: Long?,
+                        trafficSummary: String?,
                     ) = Unit
 
                     override fun stopTun(context: Context) = Unit
@@ -1341,6 +1345,7 @@ class NetworkConnectivityMonitorTest {
                     override fun startForeground(
                         context: Context,
                         text: String,
+                        sessionStartWallClockMs: Long?,
                     ) = Unit
 
                     override fun stopForeground(context: Context) = Unit

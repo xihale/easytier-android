@@ -107,14 +107,14 @@ class VpnControllerLifecycleTest {
 
         val serviceActions =
             FakeVpnServiceActions(
-                onStartVpn = { _, _ ->
+                onStartVpn = { _, _, _, _, _, _ ->
                     events.add(IpcEvent("service.startVpn", Thread.currentThread().name))
                 },
                 onStopTun = {
                     events.add(IpcEvent("service.stopTun", Thread.currentThread().name))
                     stopTunCount.incrementAndGet()
                 },
-                onStartForeground = { _, _ ->
+                onStartForeground = { _, _, _ ->
                     events.add(IpcEvent("service.startForeground", Thread.currentThread().name))
                 },
                 onStopForeground = {
@@ -385,7 +385,7 @@ class VpnControllerLifecycleTest {
         initialSettings: AppSettings = AppSettings(),
         initialNetworks: List<SavedNetwork> = emptyList(),
         private val prepareVpnResult: () -> Intent? = { null },
-        private val onStartVpnTun: (TunSpec) -> Unit = {},
+        private val onStartVpnTun: (TunSpec, List<String>, String?, Long?, String?) -> Unit = { _, _, _, _, _ -> },
     ) {
         val ioExecutor =
             Executors.newSingleThreadExecutor { runnable ->
@@ -820,7 +820,7 @@ class VpnControllerLifecycleTest {
                     initialOnline = true,
                     initialSettings = AppSettings(serviceDesiredRunning = true, enableVpn = true),
                     initialNetworks = listOf(net),
-                    onStartVpnTun = { throw IllegalStateException("tun start failed") },
+                    onStartVpnTun = { _, _, _, _, _ -> throw IllegalStateException("tun start failed") },
                 )
             try {
                 val outcome = harness.controller.recoverFromPackageReplaced()
