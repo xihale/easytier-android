@@ -78,6 +78,7 @@ import com.easytier.android.ui.components.AppModalBottomSheet
 import com.easytier.android.ui.components.appSwitchColors
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -102,6 +103,7 @@ internal fun BackupRestoreSheet(
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current
+    val secretAuthenticator = LocalSecretAuthenticator.current
     val scope = rememberCoroutineScope()
     val haptics = rememberHaptics()
 
@@ -115,6 +117,8 @@ internal fun BackupRestoreSheet(
     var createError by remember { mutableStateOf<String?>(null) }
     var pendingBackupBytes by remember { mutableStateOf<ByteArray?>(null) }
     var isBusy by remember { mutableStateOf(false) }
+    var isAuthenticating by remember { mutableStateOf(false) }
+    var exportUnlocked by remember { mutableStateOf(false) }
 
     // Restore backup state
     var selectedFileName by remember { mutableStateOf<String?>(null) }
@@ -130,6 +134,8 @@ internal fun BackupRestoreSheet(
         confirmPassphrase = ""
         restorePassphrase = ""
         pendingBackupBytes = null
+        isAuthenticating = false
+        exportUnlocked = false
     }
 
     DisposableEffect(Unit) {
@@ -238,6 +244,7 @@ internal fun BackupRestoreSheet(
             onStop = {
                 passphraseVisible = false
                 restorePassphraseVisible = false
+                exportUnlocked = false
             },
         )
 
@@ -298,6 +305,7 @@ internal fun BackupRestoreSheet(
                             passphraseVisible = !passphraseVisible
                         },
                         onSaveClick = {
+                            if (isBusy || isAuthenticating) return@CreateBackupTabContent
                             if (encryptWithPassword) {
                                 if (passphrase.isEmpty()) {
                                     haptics.reject()
@@ -310,24 +318,48 @@ internal fun BackupRestoreSheet(
                                     return@CreateBackupTabContent
                                 }
                             }
-                            scope.launch {
+
+                            fun launchBackupCreation() {
+                                scope.launch {
+                                    isBusy = true
+                                    createError = null
+                                    val chars = if (encryptWithPassword) passphrase.toCharArray() else null
+                                    val buildResult = onCreateBackupBytes(chars)
+                                    buildResult
+                                        .onSuccess { bytes ->
+                                            pendingBackupBytes = bytes
+                                            saveDocumentLauncher.launch(BackupArchiveCodec.suggestedBackupFileName())
+                                        }.onFailure { err ->
+                                            isBusy = false
+                                            haptics.reject()
+                                            createError =
+                                                resources.getString(
+                                                    R.string.backup_err_save_failed,
+                                                    err.message ?: err.javaClass.simpleName,
+                                                )
+                                        }
+                                }
+                            }
+                            if (!currentSummary.hasNetworkSecrets || exportUnlocked) {
+                                launchBackupCreation()
+                            } else {
+                                isAuthenticating = true
                                 isBusy = true
                                 createError = null
-                                val chars = if (encryptWithPassword) passphrase.toCharArray() else null
-                                val buildResult = onCreateBackupBytes(chars)
-                                buildResult
-                                    .onSuccess { bytes ->
-                                        pendingBackupBytes = bytes
-                                        saveDocumentLauncher.launch(BackupArchiveCodec.suggestedBackupFileName())
-                                    }.onFailure { err ->
+                                secretAuthenticator.authenticate(
+                                    context = context,
+                                    title = resources.getString(R.string.biometric_export_title),
+                                    subtitle = resources.getString(R.string.biometric_export_subtitle),
+                                    onAuthenticated = {
+                                        isAuthenticating = false
+                                        exportUnlocked = true
+                                        launchBackupCreation()
+                                    },
+                                    onCancelledOrFailed = {
+                                        isAuthenticating = false
                                         isBusy = false
-                                        haptics.reject()
-                                        createError =
-                                            resources.getString(
-                                                R.string.backup_err_save_failed,
-                                                err.message ?: err.javaClass.simpleName,
-                                            )
-                                    }
+                                    },
+                                )
                             }
                         },
                     )
