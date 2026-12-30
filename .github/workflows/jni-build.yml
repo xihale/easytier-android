@@ -37,6 +37,7 @@ jobs:
       attestations: write
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
+      upstream_full_sha: ${{ steps.upstream.outputs.full_sha }}
     steps:
       # fetch-depth: 0 拉全量历史，用于校验 HEAD 是否在 origin/main 历史上
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -91,13 +92,18 @@ jobs:
         id: upstream
         run: |
           set -euo pipefail
-          printf 'sha=%s\n' "$(cd easytier-upstream && git rev-parse --short HEAD)" >> "$GITHUB_OUTPUT"
+          FULL_SHA="$(cd easytier-upstream && git rev-parse HEAD)"
+          SHORT_SHA="$(cd easytier-upstream && git rev-parse --short HEAD)"
+          printf 'sha=%s\n' "$SHORT_SHA" >> "$GITHUB_OUTPUT"
+          printf 'full_sha=%s\n' "$FULL_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Compute patches SHA-256
         id: patches
+        env:
+          UPSTREAM_FULL_SHA: ${{ steps.upstream.outputs.full_sha }}
         run: |
           set -euo pipefail
-          PATCHES_SHA256="$(bash .github/scripts/compute-patches-sha256.sh patches)"
+          PATCHES_SHA256="$(bash .github/scripts/compute-patches-sha256.sh --upstream-ref "$UPSTREAM_FULL_SHA" patches)"
           if [[ ! "$PATCHES_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
             echo "::error::Invalid patches_sha256 computed: '${PATCHES_SHA256}'" >&2
             exit 1
@@ -332,5 +338,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GENERATED_LOCKFILE: ${{ runner.temp }}/jni/jni-lock.json
           JNI_TAG: ${{ needs.build.outputs.tag }}
+          UPSTREAM_FULL_SHA: ${{ needs.build.outputs.upstream_full_sha }}
           BASE_BRANCH: main
         run: bash .github/scripts/update_jni_lockfile_pr.sh

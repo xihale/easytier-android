@@ -183,6 +183,9 @@ run_staged_script_test "patch verification" ".github/scripts/test_verify_patches
 run_staged_script_test "JNI tag immutability" ".github/scripts/test_check_jni_tag_immutable.sh" \
     .github/scripts/check_jni_tag_immutable.sh .github/scripts/test_check_jni_tag_immutable.sh .github/workflows/jni-build.yml
 
+run_staged_script_test "patches SHA-256" ".github/scripts/test_compute_patches_sha256.sh" \
+    .github/scripts/compute-patches-sha256.sh .github/scripts/test_compute_patches_sha256.sh .github/workflows/jni-build.yml
+
 run_linter_on_files() {
     linter_cmd="$1"
     file_list="$2"
