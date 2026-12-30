@@ -32,6 +32,7 @@ import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.LocalGlobalSecureWindowEnabled
 import com.easytier.android.util.LocalSecretAuthenticator
+import com.easytier.android.util.SecretAuthFailure
 import com.easytier.android.util.SecretAuthenticator
 import com.easytier.android.util.SecureWindowController
 import com.easytier.android.util.SecureWindowEffect
@@ -65,7 +66,7 @@ class AppLockGateDialogAndSecureWindowTest {
 
         val fakeAuth =
             SecretAuthenticator { _, _, _, onAuthenticated, onCancelledOrFailed ->
-                if (shouldSucceed) onAuthenticated() else onCancelledOrFailed()
+                if (shouldSucceed) onAuthenticated() else onCancelledOrFailed(SecretAuthFailure.UserCancelled)
             }
 
         composeRule.setContent {

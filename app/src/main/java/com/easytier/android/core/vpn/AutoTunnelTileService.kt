@@ -61,7 +61,7 @@ class AutoTunnelTileService : TileService() {
                 ) { settings, networks ->
                     resolveAutoTunnelReadiness(
                         settings = settings,
-                        enabledNetworkCount = networks.count { it.enabled },
+                        savedNetworks = networks,
                         permissionState = WifiSsidHelper.permissionState(applicationContext),
                         reportBlockersWhenOff = true,
                     )
@@ -110,16 +110,13 @@ class AutoTunnelTileService : TileService() {
                 }
                 return@launch
             }
-            val enabledNetworkCount =
-                container.networksRepository.networks
-                    .first()
-                    .count { it.enabled }
+            val savedNetworks = container.networksRepository.networks.first()
             val permissionState = WifiSsidHelper.permissionState(applicationContext)
             val nextEnabled = !current.autoTunnelEnabled
 
             if (nextEnabled) {
-                if (enabledNetworkCount <= 0) {
-                    Log.d(TAG, "onClick: blocked enabling auto-tunnel (no enabled network)")
+                if (!hasEffectiveAutoTunnelTarget(current, savedNetworks)) {
+                    Log.d(TAG, "onClick: blocked enabling auto-tunnel (no effective target network)")
                     val launchIntent =
                         Intent(this@AutoTunnelTileService, MainActivity::class.java).apply {
                             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
@@ -180,7 +177,7 @@ class AutoTunnelTileService : TileService() {
             update(
                 resolveAutoTunnelReadiness(
                     settings = current.copy(autoTunnelEnabled = nextEnabled),
-                    enabledNetworkCount = enabledNetworkCount,
+                    savedNetworks = savedNetworks,
                     permissionState = permissionState,
                     reportBlockersWhenOff = true,
                 ),

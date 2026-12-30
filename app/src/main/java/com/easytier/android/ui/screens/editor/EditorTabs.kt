@@ -95,6 +95,7 @@ import com.easytier.android.ui.components.PillBadge
 import com.easytier.android.ui.components.SectionHeader
 import com.easytier.android.ui.components.StringListEditor
 import com.easytier.android.ui.components.SwitchRow
+import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.screens.settings.InstalledAppItem
 import com.easytier.android.ui.screens.settings.SplitTunnelModeSelector
@@ -105,6 +106,7 @@ import com.easytier.android.ui.screens.settings.loadInstalledAppsForPackages
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
+import com.easytier.android.util.toUserMessage
 
 private val PEER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
 private val LISTENER_PROTOCOL_PREFIXES = listOf("tcp://", "udp://", "wg://", "ws://", "wss://")
@@ -971,8 +973,11 @@ internal fun NetworkSecretField(
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
 ) {
     val context = LocalContext.current
+    val resources = LocalResources.current
     val secretAuthenticator = LocalSecretAuthenticator.current
+    val haptics = rememberHaptics()
     var showSecret by remember { mutableStateOf(false) }
+    var authError by remember { mutableStateOf<String?>(null) }
     val textState = rememberTextFieldState(initialText = networkSecret.orEmpty())
     val currentSecret by rememberUpdatedState(networkSecret)
     val currentUpdate by rememberUpdatedState(update)
@@ -992,6 +997,7 @@ internal fun NetworkSecretField(
         snapshotFlow { textState.text.toString() }.collect { text ->
             val mapped = text.ifBlank { null }
             if (mapped != currentSecret) {
+                authError = null
                 currentUpdate { it.copy(networkSecret = mapped) }
             }
         }
@@ -1006,6 +1012,8 @@ internal fun NetworkSecretField(
         state = textState,
         label = { Text(stringResource(R.string.editor_secret)) },
         placeholder = { Text(stringResource(R.string.editor_secret_hint)) },
+        isError = authError != null,
+        supportingText = authError?.let { msg -> { Text(msg) } },
         textObfuscationMode =
             if (showSecret) {
                 TextObfuscationMode.Visible
@@ -1018,6 +1026,7 @@ internal fun NetworkSecretField(
                     onClick = {
                         val generated = generateNetworkSecret()
                         showSecret = false
+                        authError = null
                         textState.setTextAndPlaceCursorAtEnd(generated)
                         currentUpdate { it.copy(networkSecret = generated) }
                     },
@@ -1030,6 +1039,7 @@ internal fun NetworkSecretField(
                 }
                 IconButton(
                     onClick = {
+                        authError = null
                         if (showSecret) {
                             showSecret = false
                         } else if (networkSecret.isNullOrEmpty()) {
@@ -1039,8 +1049,17 @@ internal fun NetworkSecretField(
                                 context = context,
                                 title = authTitle,
                                 subtitle = authSubtitle,
-                                onAuthenticated = { showSecret = true },
-                                onCancelledOrFailed = {},
+                                onAuthenticated = {
+                                    authError = null
+                                    showSecret = true
+                                },
+                                onCancelledOrFailed = { failure ->
+                                    val message = failure.toUserMessage(resources)
+                                    if (message != null) {
+                                        haptics.reject()
+                                        authError = message
+                                    }
+                                },
                             )
                         }
                     },

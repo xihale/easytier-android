@@ -28,6 +28,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -80,6 +81,7 @@ import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
+import com.easytier.android.util.toUserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -357,9 +359,14 @@ internal fun BackupRestoreSheet(
                                         exportUnlocked = true
                                         launchBackupCreation()
                                     },
-                                    onCancelledOrFailed = {
+                                    onCancelledOrFailed = { failure ->
                                         isAuthenticating = false
                                         isBusy = false
+                                        val message = failure.toUserMessage(resources)
+                                        if (message != null) {
+                                            haptics.reject()
+                                            createError = message
+                                        }
                                     },
                                 )
                             }
@@ -369,6 +376,7 @@ internal fun BackupRestoreSheet(
 
                 BackupSheetTab.Restore -> {
                     RestoreBackupTabContent(
+                        currentSummary = currentSummary,
                         selectedFileName = selectedFileName,
                         inspectedBackup = inspectedBackup,
                         passphrase = restorePassphrase,
@@ -797,7 +805,8 @@ private fun UnencryptedWarningBanner(hasSecrets: Boolean) {
 }
 
 @Composable
-private fun RestoreBackupTabContent(
+internal fun RestoreBackupTabContent(
+    currentSummary: BackupSummary,
     selectedFileName: String?,
     inspectedBackup: BackupInspection?,
     passphrase: String,
@@ -873,6 +882,14 @@ private fun RestoreBackupTabContent(
 
         preparedRestore != null -> {
             val summary = preparedRestore.summary
+            RestoreOverwriteWarningCard(
+                currentSummary = currentSummary,
+                backupSummary = summary,
+                hasUnresolvableAutoTunnelMappings = preparedRestore.payload.hasUnresolvableAutoTunnelMappings(),
+            )
+
+            Spacer(Modifier.height(12.dp))
+
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -964,6 +981,11 @@ private fun RestoreBackupTabContent(
                     onClick = onConfirmRestore,
                     enabled = !isBusy,
                     shape = CircleShape,
+                    colors =
+                        ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError,
+                        ),
                     modifier =
                         Modifier
                             .weight(1f)
@@ -973,7 +995,7 @@ private fun RestoreBackupTabContent(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = MaterialTheme.colorScheme.onError,
                         )
                         Spacer(Modifier.width(8.dp))
                     }
@@ -1122,6 +1144,89 @@ private fun RestoreBackupTabContent(
                     Spacer(Modifier.width(8.dp))
                 }
                 Text(stringResource(R.string.backup_action_choose_file))
+            }
+        }
+    }
+}
+
+@Composable
+private fun RestoreOverwriteWarningCard(
+    currentSummary: BackupSummary,
+    backupSummary: BackupSummary,
+    hasUnresolvableAutoTunnelMappings: Boolean,
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Warning,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.size(20.dp),
+                )
+                Text(
+                    text = stringResource(R.string.backup_restore_overwrite_warning_title),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+            Text(
+                text = stringResource(R.string.backup_restore_overwrite_warning_body),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text =
+                        stringResource(
+                            R.string.backup_restore_compare_networks,
+                            currentSummary.networkCount,
+                            backupSummary.networkCount,
+                        ),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    text =
+                        stringResource(
+                            R.string.backup_restore_compare_trusted_wifi,
+                            currentSummary.trustedWifiCount,
+                            backupSummary.trustedWifiCount,
+                        ),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+                Text(
+                    text =
+                        stringResource(
+                            R.string.backup_restore_compare_split_tunnel,
+                            currentSummary.splitTunnelAppCount,
+                            backupSummary.splitTunnelAppCount,
+                        ),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
+            }
+            if (hasUnresolvableAutoTunnelMappings) {
+                Text(
+                    text = stringResource(R.string.backup_restore_legacy_mappings_notice),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
             }
         }
     }

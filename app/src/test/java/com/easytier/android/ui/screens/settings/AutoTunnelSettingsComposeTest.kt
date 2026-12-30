@@ -356,4 +356,98 @@ class AutoTunnelSettingsComposeTest {
         composeRule.onNodeWithText("Mobile Relay").performClick()
         assertEquals("net-mobile", selectedMobileNetworkId)
     }
+
+    @Test
+    fun `master subtitle shows watching when valid target mapping exists with zero globally enabled networks`() {
+        val disabledNetworks =
+            listOf(
+                SavedNetwork(id = "net-mobile", config = NetworkConfig(networkName = "Mobile Relay"), enabled = false),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings =
+                        AppSettings(
+                            autoTunnelEnabled = true,
+                            autoTunnelOnUntrustedWifi = false,
+                            autoTunnelOnMobileData = true,
+                            autoTunnelMobileDataNetworkId = "net-mobile",
+                            autoTunnelOnEthernet = false,
+                        ),
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = null,
+                    savedNetworks = disabledNetworks,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUseWildcards = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithText("Watching Wi-Fi SSIDs and mobile data in background")
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText("No network selected · Auto-tunnel cannot connect")
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun `master subtitle shows no network when mapped target is deleted or its trigger is disabled`() {
+        val disabledNetworks =
+            listOf(
+                SavedNetwork(id = "net-eth", config = NetworkConfig(networkName = "Ethernet Mesh"), enabled = false),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                AutoTunnelSettingsContent(
+                    settings =
+                        AppSettings(
+                            autoTunnelEnabled = true,
+                            autoTunnelOnUntrustedWifi = false,
+                            autoTunnelOnMobileData = true,
+                            autoTunnelMobileDataNetworkId = "deleted-net",
+                            autoTunnelOnEthernet = false,
+                            autoTunnelEthernetNetworkId = "net-eth",
+                        ),
+                    permissionState = WifiLocationPermissionState.GRANTED,
+                    currentWifiSsid = null,
+                    savedNetworks = disabledNetworks,
+                    onToggleEnabled = {},
+                    onRequestLocationPermission = {},
+                    onOpenAppSettings = {},
+                    onAddCurrentWifi = {},
+                    onAddManualSsid = {},
+                    onRemoveSsid = {},
+                    onToggleUseWildcards = {},
+                    onToggleUntrustedWifi = {},
+                    onToggleMobileData = {},
+                    onToggleEthernet = {},
+                    onSelectWifiStopDelay = {},
+                    onToggleStopOnNoInternet = {},
+                    onTogglePauseOnCaptivePortal = {},
+                    onAddQuickSettingsTile = {},
+                    onBack = {},
+                )
+            }
+        }
+
+        composeRule
+            .onNodeWithText("No network selected · Auto-tunnel cannot connect")
+            .assertIsDisplayed()
+    }
 }

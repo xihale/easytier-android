@@ -48,16 +48,42 @@ data class BackupPayload(
     @SerialName("app_version") val appVersion: String = "",
     @SerialName("networks") val networks: List<BackupNetworkEntry> = emptyList(),
     @SerialName("settings") val settings: PortableAppSettings = PortableAppSettings(),
-)
+) {
+    /**
+     * Returns `true` when any auto-tunnel SSID or transport network target in [settings]
+     * cannot be matched to a network's [BackupNetworkEntry.backupRefId] in this archive
+     * (for example, legacy v1 archives created before `backup_ref_id` was recorded).
+     */
+    fun hasUnresolvableAutoTunnelMappings(): Boolean {
+        val normalizedSettings = settings.normalized()
+        val availableRefIds =
+            networks
+                .mapNotNull { it.backupRefId?.trim()?.takeIf(String::isNotEmpty) }
+                .toSet()
+        if (normalizedSettings.wifiSsidNetworkMappings.values.any { it !in availableRefIds }) {
+            return true
+        }
+        val transportTargetIds =
+            listOfNotNull(
+                normalizedSettings.autoTunnelUntrustedWifiNetworkId,
+                normalizedSettings.autoTunnelMobileDataNetworkId,
+                normalizedSettings.autoTunnelEthernetNetworkId,
+            )
+        return transportTargetIds.any { it !in availableRefIds }
+    }
+}
 
 /**
  * Portable representation of a [SavedNetwork].
  *
- * Omits local [SavedNetwork.id] and clears [NetworkConfig.instanceId] so restoring
- * on another device allocates fresh UUIDs and avoids EasyTier peer ID collisions.
+ * Clears [NetworkConfig.instanceId] and allocates fresh UUIDs on restore to avoid
+ * EasyTier peer ID collisions across devices. Stores [backupRefId] strictly as an
+ * archive-internal key so auto-tunnel network mappings can be remapped to the newly
+ * allocated UUIDs during restore.
  */
 @Serializable
 data class BackupNetworkEntry(
+    @SerialName("backup_ref_id") val backupRefId: String? = null,
     @SerialName("config") val config: NetworkConfig,
     @SerialName("enabled") val enabled: Boolean = true,
     @SerialName("created_at") val createdAt: Long = 0L,
@@ -84,6 +110,7 @@ data class BackupNetworkEntry(
     companion object {
         fun fromSavedNetwork(network: SavedNetwork): BackupNetworkEntry =
             BackupNetworkEntry(
+                backupRefId = network.id.trim().takeIf { it.isNotEmpty() },
                 config = network.config.copy(instanceId = null),
                 enabled = network.enabled,
                 createdAt = network.createdAt,
@@ -183,6 +210,41 @@ data class PortableAppSettings(
             dnsServers = dnsServers.map { it.trim() }.filter { it.isNotEmpty() },
             customHosts = customHosts.map { it.trim() }.filter { it.isNotEmpty() },
             updateCheckInterval = if (updateCheckInterval in VALID_UPDATE_INTERVALS) updateCheckInterval else "off",
+        )
+    }
+
+    /**
+     * Remaps exported auto-tunnel network ID references to newly allocated restored network UUIDs.
+     *
+     * Any SSID mapping or transport target whose original ID is absent from [idMap] is dropped
+     * or cleared to `null` so restore never persists orphaned network UUIDs.
+     */
+    fun remapNetworkReferences(idMap: Map<String, String>): PortableAppSettings {
+        val normalized = normalized()
+        val remappedMappings =
+            buildMap {
+                for ((ssid, originalNetworkId) in normalized.wifiSsidNetworkMappings) {
+                    val remappedId = idMap[originalNetworkId]?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    put(ssid, remappedId)
+                }
+            }
+        return normalized.copy(
+            wifiSsidNetworkMappings = remappedMappings,
+            autoTunnelUntrustedWifiNetworkId =
+                normalized.autoTunnelUntrustedWifiNetworkId
+                    ?.let(idMap::get)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() },
+            autoTunnelMobileDataNetworkId =
+                normalized.autoTunnelMobileDataNetworkId
+                    ?.let(idMap::get)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() },
+            autoTunnelEthernetNetworkId =
+                normalized.autoTunnelEthernetNetworkId
+                    ?.let(idMap::get)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() },
         )
     }
 
