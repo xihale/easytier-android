@@ -30,6 +30,8 @@ internal interface WidgetActionDependencies {
 
     suspend fun isVpnEnabled(): Boolean
 
+    suspend fun shouldBlockQuickControl(): Boolean
+
     fun checkStartPreconditions(networks: List<SavedNetwork>): String?
 
     fun needsVpnPermission(): Intent?
@@ -84,6 +86,13 @@ internal class AppWidgetActionDependencies(
         app.container.settingsRepository.settings
             .first()
             .enableVpn
+
+    override suspend fun shouldBlockQuickControl(): Boolean {
+        val settings =
+            app.container.settingsRepository.settings
+                .first()
+        return app.container.appLockManager.shouldBlockQuickControl(settings)
+    }
 
     override fun checkStartPreconditions(networks: List<SavedNetwork>): String? =
         app.container.vpnController.checkStartPreconditions(networks)
@@ -144,6 +153,11 @@ internal class AppWidgetActionDependencies(
 
 internal object WidgetActionHandler {
     suspend fun handleGlobalToggle(deps: WidgetActionDependencies): Boolean {
+        if (deps.shouldBlockQuickControl()) {
+            deps.showToast(deps.getString(R.string.security_quick_control_locked_toast), longDuration = false)
+            deps.launchMainActivity()
+            return false
+        }
         if (deps.isServiceActive) {
             deps.stopService()
             return true
@@ -179,6 +193,11 @@ internal object WidgetActionHandler {
         networkId: String,
         nowMs: Long = System.currentTimeMillis(),
     ): Boolean {
+        if (deps.shouldBlockQuickControl()) {
+            deps.showToast(deps.getString(R.string.security_quick_control_locked_toast), longDuration = false)
+            deps.launchMainActivity()
+            return false
+        }
         val network = deps.getSavedNetwork(networkId) ?: return false
         val newEnabled = !network.enabled
         val updated = network.copy(enabled = newEnabled, updatedAt = nowMs)

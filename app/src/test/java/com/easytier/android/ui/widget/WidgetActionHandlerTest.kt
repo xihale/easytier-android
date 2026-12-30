@@ -20,6 +20,7 @@ class WidgetActionHandlerTest {
         var preconditionError: String? = null,
         var needsPermission: Boolean = false,
         var startServiceResult: Result<Unit> = Result.success(Unit),
+        var blockQuickControl: Boolean = false,
     ) : WidgetActionDependencies {
         private val stored = networks.associateBy { it.id }.toMutableMap()
 
@@ -45,6 +46,8 @@ class WidgetActionHandlerTest {
         }
 
         override suspend fun isVpnEnabled(): Boolean = vpnEnabled
+
+        override suspend fun shouldBlockQuickControl(): Boolean = blockQuickControl
 
         override fun checkStartPreconditions(networks: List<SavedNetwork>): String? = preconditionError
 
@@ -90,6 +93,7 @@ class WidgetActionHandlerTest {
                 R.string.tile_no_network -> "no_network"
                 R.string.tile_need_vpn_permission -> "need_vpn_permission"
                 R.string.editor_err_start_failed -> "start_failed"
+                R.string.security_quick_control_locked_toast -> "quick_control_locked"
                 else -> "res_$resId"
             }
     }
@@ -420,5 +424,95 @@ class WidgetActionHandlerTest {
             }
 
             assertTrue(thrown is CancellationException)
+        }
+
+    @Test
+    fun globalToggleBlockedByAppLockShowsToastLaunchesMainActivityAndDoesNotMutate() =
+        runBlocking {
+            val activeDeps =
+                FakeDeps(
+                    networks = listOf(network("n1", "Home", enabled = true)),
+                    isServiceActive = true,
+                    blockQuickControl = true,
+                )
+
+            val activeMutated = WidgetActionHandler.handleGlobalToggle(activeDeps)
+
+            assertFalse(activeMutated)
+            assertEquals(0, activeDeps.stopServiceCalls)
+            assertTrue(activeDeps.startedServices.isEmpty())
+            assertEquals(listOf("quick_control_locked"), activeDeps.toasts)
+            assertEquals(listOf(false), activeDeps.toastLongDurations)
+            assertEquals(1, activeDeps.launchMainActivityCalls)
+            assertEquals(listOf("toast:quick_control_locked", "launchMainActivity"), activeDeps.events)
+
+            val stoppedDeps =
+                FakeDeps(
+                    networks = listOf(network("n1", "Home", enabled = true)),
+                    isServiceActive = false,
+                    blockQuickControl = true,
+                )
+
+            val stoppedMutated = WidgetActionHandler.handleGlobalToggle(stoppedDeps)
+
+            assertFalse(stoppedMutated)
+            assertEquals(0, stoppedDeps.stopServiceCalls)
+            assertTrue(stoppedDeps.startedServices.isEmpty())
+            assertEquals(listOf("quick_control_locked"), stoppedDeps.toasts)
+            assertEquals(listOf(false), stoppedDeps.toastLongDurations)
+            assertEquals(1, stoppedDeps.launchMainActivityCalls)
+        }
+
+    @Test
+    fun perNetworkToggleBlockedByAppLockShowsToastLaunchesMainActivityAndDoesNotMutate() =
+        runBlocking {
+            val deps =
+                FakeDeps(
+                    networks = listOf(network("n1", "Home Mesh", enabled = false)),
+                    isServiceActive = true,
+                    blockQuickControl = true,
+                )
+
+            val mutated = WidgetActionHandler.handleNetworkToggle(deps, "n1", nowMs = 1234L)
+
+            assertFalse(mutated)
+            assertEquals(0, deps.saveNetworkCalls)
+            assertFalse(deps.getSavedNetwork("n1")!!.enabled)
+            assertTrue(deps.startedNetworks.isEmpty())
+            assertTrue(deps.stoppedNetworks.isEmpty())
+            assertEquals(listOf("quick_control_locked"), deps.toasts)
+            assertEquals(listOf(false), deps.toastLongDurations)
+            assertEquals(1, deps.launchMainActivityCalls)
+            assertEquals(listOf("toast:quick_control_locked", "launchMainActivity"), deps.events)
+        }
+
+    @Test
+    fun toggleNetworkActionRedrawsWidgetWhenBlockedByAppLock() =
+        runBlocking {
+            val deps =
+                FakeDeps(
+                    networks = listOf(network("n1", "Home Mesh", enabled = false)),
+                    isServiceActive = false,
+                    blockQuickControl = true,
+                )
+            var redrawCalls = 0
+            val skipInitialArgs = mutableListOf<Boolean>()
+
+            val mutated =
+                ToggleNetworkAction.execute(
+                    deps = deps,
+                    networkId = "n1",
+                    isUpdaterReady = { false },
+                    ensureUpdaterStarted = { skipInitialArgs += it },
+                    redrawWidget = { redrawCalls++ },
+                )
+
+            assertFalse(mutated)
+            assertEquals(0, deps.saveNetworkCalls)
+            assertFalse(deps.getSavedNetwork("n1")!!.enabled)
+            assertEquals(1, redrawCalls)
+            assertEquals(listOf(true), skipInitialArgs)
+            assertEquals(listOf("quick_control_locked"), deps.toasts)
+            assertEquals(1, deps.launchMainActivityCalls)
         }
 }

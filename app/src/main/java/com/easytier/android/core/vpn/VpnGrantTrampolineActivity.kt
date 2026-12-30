@@ -152,31 +152,60 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
     private fun isControllerActive(controller: VpnController): Boolean =
         controller.serviceRunning.value || controller.lifecycleState.value != ServiceLifecycleState.Stopped
 
-    private fun handleShortcutDisconnect() {
-        val app = application as? EasyTierApp
-        val existingController =
-            if (app != null && app.isContainerInitialized && app.container.isVpnControllerInitialized) {
-                app.container.vpnController
-            } else {
-                null
-            }
-        if (existingController != null && isControllerActive(existingController)) {
-            existingController.stopService()
-            Toast
-                .makeText(
-                    applicationContext,
-                    R.string.shortcut_disconnecting,
-                    Toast.LENGTH_SHORT,
-                ).show()
-        } else {
-            Toast
-                .makeText(
-                    applicationContext,
-                    R.string.shortcut_already_disconnected,
-                    Toast.LENGTH_SHORT,
-                ).show()
+    private fun blockLockedShortcut() {
+        Log.d(TAG, "Shortcut action blocked by app lock quick-control guard")
+        Toast
+            .makeText(
+                applicationContext,
+                R.string.security_quick_control_locked_toast,
+                Toast.LENGTH_SHORT,
+            ).show()
+        runCatching {
+            startActivity(
+                Intent(this@VpnGrantTrampolineActivity, MainActivity::class.java).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                },
+            )
+        }.onFailure { err ->
+            Log.e(TAG, "拉起应用解锁失败", err)
         }
         finish()
+    }
+
+    private fun handleShortcutDisconnect() {
+        lifecycleScope.launch {
+            val container = (application as? EasyTierApp)?.container
+            if (container != null) {
+                val settings = container.settingsRepository.settings.first()
+                if (container.appLockManager.shouldBlockQuickControl(settings)) {
+                    blockLockedShortcut()
+                    return@launch
+                }
+            }
+            val existingController =
+                if (container != null && container.isVpnControllerInitialized) {
+                    container.vpnController
+                } else {
+                    null
+                }
+            if (existingController != null && isControllerActive(existingController)) {
+                existingController.stopService()
+                Toast
+                    .makeText(
+                        applicationContext,
+                        R.string.shortcut_disconnecting,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+            } else {
+                Toast
+                    .makeText(
+                        applicationContext,
+                        R.string.shortcut_already_disconnected,
+                        Toast.LENGTH_SHORT,
+                    ).show()
+            }
+            finish()
+        }
     }
 
     private fun handleShortcutConnect() {
@@ -184,6 +213,11 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
             val container = (application as? EasyTierApp)?.container
             if (container == null) {
                 finish()
+                return@launch
+            }
+            val settings = container.settingsRepository.settings.first()
+            if (container.appLockManager.shouldBlockQuickControl(settings)) {
+                blockLockedShortcut()
                 return@launch
             }
             val existingController =
@@ -223,11 +257,7 @@ class VpnGrantTrampolineActivity : ComponentActivity() {
                 finish()
                 return@launch
             }
-            val vpnEnabled =
-                container.settingsRepository.settings
-                    .first()
-                    .enableVpn
-            if (vpnEnabled) {
+            if (settings.enableVpn) {
                 launchVpnPrepareOrStart()
             } else {
                 startServiceInternal(container, preloadedTargets = enabled)
