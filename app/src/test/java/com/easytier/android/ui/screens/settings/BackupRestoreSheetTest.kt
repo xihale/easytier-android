@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Looper
 import android.os.StrictMode
 import android.provider.OpenableColumns
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertIsDisplayed
@@ -23,7 +24,13 @@ import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.core.backup.BackupEnvelopeHeader
+import com.easytier.android.core.backup.BackupNetworkEntry
+import com.easytier.android.core.backup.BackupPayload
 import com.easytier.android.core.backup.BackupSummary
+import com.easytier.android.core.backup.PortableAppSettings
+import com.easytier.android.core.backup.PreparedBackupRestore
+import com.easytier.android.data.model.NetworkConfig
 import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.util.LocalSecretAuthenticator
@@ -117,6 +124,159 @@ class BackupRestoreSheetTest {
 
         composeRule
             .onNodeWithText(context.getString(R.string.backup_action_choose_file))
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `RestoreBackupTabContent displays local vs backup comparison and replace-not-merge warning before confirm`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val localSummary =
+            BackupSummary(
+                networkCount = 3,
+                enabledNetworkCount = 2,
+                hasNetworkSecrets = false,
+                autoTunnelEnabled = true,
+                trustedWifiCount = 2,
+                splitTunnelMode = SplitTunnelMode.Exclude,
+                splitTunnelAppCount = 4,
+                dnsServerCount = 2,
+                customHostsCount = 1,
+                pinnedPeersCount = 0,
+                socks5Enabled = false,
+                socks5Port = 1080,
+            )
+        val backupPayload =
+            BackupPayload(
+                schemaVersion = BackupEnvelopeHeader.CURRENT_SCHEMA_VERSION,
+                networks =
+                    listOf(
+                        BackupNetworkEntry(
+                            backupRefId = "net-1",
+                            config = NetworkConfig(instanceId = null, networkName = "mesh-a"),
+                            enabled = true,
+                        ),
+                    ),
+                settings =
+                    PortableAppSettings(
+                        autoTunnelEnabled = true,
+                        trustedWifiSsids = setOf("HomeWiFi", "OfficeWiFi", "LabWiFi"),
+                        wifiSsidNetworkMappings = mapOf("CafeWiFi" to "net-1"),
+                        splitTunnelMode = SplitTunnelMode.Include,
+                        splitTunnelApps = setOf("com.one"),
+                    ),
+            )
+        val prepared =
+            PreparedBackupRestore(
+                header = BackupEnvelopeHeader(encrypted = false),
+                payload = backupPayload,
+                summary = BackupSummary.fromPayload(backupPayload),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column {
+                    RestoreBackupTabContent(
+                        currentSummary = localSummary,
+                        selectedFileName = "backup.etbackup",
+                        inspectedBackup = null,
+                        passphrase = "",
+                        passphraseVisible = false,
+                        preparedRestore = prepared,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_restore_overwrite_warning_title))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_restore_overwrite_warning_body))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_restore_compare_networks, 3, 1))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_restore_compare_trusted_wifi, 2, 3))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_restore_compare_split_tunnel, 4, 1))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_action_confirm_restore))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_restore_legacy_mappings_notice))
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun `RestoreBackupTabContent displays legacy auto-tunnel reset notice for unresolvable mappings`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val localSummary = testSummary(hasNetworkSecrets = false)
+        val legacyPayload =
+            BackupPayload(
+                schemaVersion = 1,
+                networks =
+                    listOf(
+                        BackupNetworkEntry(
+                            backupRefId = null,
+                            config = NetworkConfig(instanceId = null, networkName = "legacy-mesh"),
+                            enabled = true,
+                        ),
+                    ),
+                settings =
+                    PortableAppSettings(
+                        autoTunnelEnabled = true,
+                        autoTunnelMobileDataNetworkId = "legacy-missing-id",
+                    ),
+            )
+        val prepared =
+            PreparedBackupRestore(
+                header = BackupEnvelopeHeader(encrypted = false),
+                payload = legacyPayload,
+                summary = BackupSummary.fromPayload(legacyPayload),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column {
+                    RestoreBackupTabContent(
+                        currentSummary = localSummary,
+                        selectedFileName = "legacy.etbackup",
+                        inspectedBackup = null,
+                        passphrase = "",
+                        passphraseVisible = false,
+                        preparedRestore = prepared,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                }
+            }
+        }
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_restore_legacy_mappings_notice))
             .assertIsDisplayed()
     }
 

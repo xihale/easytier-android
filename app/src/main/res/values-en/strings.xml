@@ -1432,7 +1432,7 @@
     <string name="backup_err_passphrase_mismatch">Passphrases do not match</string>
     <string name="backup_saved_snackbar">Backup archive saved</string>
     <string name="backup_err_save_failed">Failed to save backup: %1$s</string>
-    <string name="backup_restore_intro">Choose a previously exported .etbackup archive. The file is decrypted and verified before stopping active services or modifying local data.</string>
+    <string name="backup_restore_intro">Choose a previously exported .etbackup archive. The file is decrypted and verified first; confirming restore permanently replaces all local networks and portable settings instead of merging them.</string>
     <string name="backup_action_choose_file">Choose backup file (.etbackup)</string>
     <string name="backup_action_change_file">Change file</string>
     <string name="backup_selected_file_label">Selected: %1$s</string>
@@ -1440,8 +1440,14 @@
     <string name="backup_preview_title">Backup contents</string>
     <string name="backup_preview_networks">%1$d networks (%2$d enabled, fresh instance IDs on restore)</string>
     <string name="backup_preview_dns_hosts">DNS (%1$d servers), custom hosts (%2$d) &amp; preferences</string>
+    <string name="backup_restore_overwrite_warning_title">Replaces all local data</string>
+    <string name="backup_restore_overwrite_warning_body">Restoring permanently replaces all saved networks and portable settings on this device instead of merging them.</string>
+    <string name="backup_restore_compare_networks">Networks: %1$d local → %2$d in backup</string>
+    <string name="backup_restore_compare_trusted_wifi">Trusted Wi-Fi: %1$d local → %2$d in backup</string>
+    <string name="backup_restore_compare_split_tunnel">Split-tunnel apps: %1$d local → %2$d in backup</string>
+    <string name="backup_restore_legacy_mappings_notice">This backup contains legacy or unresolvable auto-tunnel network mappings. Those rules will reset to all enabled networks.</string>
     <string name="backup_restore_stop_service_notice">Active VPN and auto-tunnel services will stop before restoring.</string>
-    <string name="backup_action_confirm_restore">Restore backup</string>
+    <string name="backup_action_confirm_restore">Replace &amp; restore</string>
     <string name="backup_restore_success_title">Backup restored</string>
     <string name="backup_restore_success_detail">Restored %1$d networks, %2$d trusted Wi-Fi SSIDs, %3$d split-tunnel apps, and all portable preferences.</string>
     <string name="backup_err_auth_failed">Incorrect passphrase or corrupted backup file. No local data was changed.</string>
