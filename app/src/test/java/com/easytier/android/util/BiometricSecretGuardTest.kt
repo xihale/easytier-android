@@ -16,6 +16,8 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadow.api.Shadow
+import org.robolectric.shadows.ShadowBiometricManager
 
 @RunWith(RobolectricTestRunner::class)
 class BiometricSecretGuardTest {
@@ -92,6 +94,29 @@ class BiometricSecretGuardTest {
 
         assertFalse(authenticated)
         assertTrue(failed)
+    }
+
+    @Test
+    @Config(sdk = [34])
+    fun `fails closed on API 34 when device is secure but authenticators are unavailable`() {
+        val activity = Robolectric.buildActivity(FragmentActivity::class.java).setup().get()
+        shadowOf(activity.getSystemService(KeyguardManager::class.java)).setIsDeviceSecure(true)
+        val fbm = activity.getSystemService(android.hardware.biometrics.BiometricManager::class.java)
+        Shadow.extract<ShadowBiometricManager>(fbm!!).setCanAuthenticate(false)
+
+        var authenticated = false
+        var cancelledOrFailed = false
+        BiometricSecretGuard.authenticate(
+            context = activity,
+            title = "Unlock",
+            subtitle = "Verify identity",
+            onAuthenticated = { authenticated = true },
+            onCancelledOrFailed = { cancelledOrFailed = true },
+        )
+
+        assertFalse(authenticated)
+        assertTrue(cancelledOrFailed)
+        assertNull(BiometricSecretGuard.resolveAllowedAuthenticators(activity))
     }
 
     @Test

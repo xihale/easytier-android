@@ -58,7 +58,11 @@ object BiometricSecretGuard : SecretAuthenticator {
 
         val allowedAuthenticators = resolveAllowedAuthenticators(activity)
         if (allowedAuthenticators == null) {
-            onAuthenticated()
+            if (!isDeviceSecure(activity)) {
+                onAuthenticated()
+            } else {
+                onCancelledOrFailed()
+            }
             return
         }
 
