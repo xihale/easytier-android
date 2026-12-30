@@ -85,11 +85,17 @@ jobs:
       - name: Test patch verification script
         run: bash .github/scripts/test_verify_patches.sh
 
+      - name: Test patches SHA-256 script
+        run: bash .github/scripts/test_compute_patches_sha256.sh
+
       - name: Test JNI symbol verification script
         run: bash .github/scripts/test_verify_jni_symbols.sh
 
       - name: Test JNI lockfile PR script
         run: bash .github/scripts/test_update_jni_lockfile_pr.sh
+
+      - name: Test GitHub environments drift audit script
+        run: bash .github/scripts/test_check_github_environments.sh
 
       - name: Verify workflow action SHA pins
         run: bash .github/scripts/check_action_pins.sh

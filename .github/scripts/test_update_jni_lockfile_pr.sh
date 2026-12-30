@@ -264,4 +264,62 @@ if ! sh "$COMMIT_MSG_HOOK" "$COMMIT_MSG_FILE5"; then
 fi
 echo "PASS [long_tag]: clamped long tag subject to satisfy Conventional Commits hook"
 
+# Case 6: Matching UPSTREAM_FULL_SHA omits override warning from PR body
+CASE6="$TMP_ROOT/case_matching_upstream_ref"
+setup_repo "$CASE6"
+CALL_LOG6="$CASE6/gh_calls.log"
+: > "$CALL_LOG6"
+PINNED_SHA="164e2db6aecd13117d840821d5b889b51cb7c463"
+mkdir -p "$CASE6/work/patches"
+printf '%s\n' "$PINNED_SHA" > "$CASE6/work/patches/UPSTREAM_REF"
+
+(
+  cd "$CASE6/work"
+  PATH="$FAKE_BIN:$PATH" \
+    GENERATED_LOCKFILE="$NEW_LOCK" \
+    JNI_TAG="$NEW_TAG" \
+    UPSTREAM_FULL_SHA="$PINNED_SHA" \
+    FAKE_GH_CALL_LOG="$CALL_LOG6" \
+    bash "$UPDATE_SCRIPT" >"$CASE6/out.log" 2>&1
+)
+
+if grep -q "patches/UPSTREAM_REF" "$CALL_LOG6"; then
+  echo "FAIL [matching_upstream_ref]: unexpected override warning in PR body when UPSTREAM_FULL_SHA matches" >&2
+  cat "$CALL_LOG6" >&2
+  exit 1
+fi
+echo "PASS [matching_upstream_ref]: omitted override warning when UPSTREAM_FULL_SHA matched patches/UPSTREAM_REF"
+
+# Case 7: Overridden UPSTREAM_FULL_SHA appends warning to PR body and still commits only jni-lock.json
+CASE7="$TMP_ROOT/case_overridden_upstream_ref"
+setup_repo "$CASE7"
+CALL_LOG7="$CASE7/gh_calls.log"
+: > "$CALL_LOG7"
+OVERRIDDEN_SHA="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+mkdir -p "$CASE7/work/patches"
+printf '%s\n' "$PINNED_SHA" > "$CASE7/work/patches/UPSTREAM_REF"
+
+(
+  cd "$CASE7/work"
+  PATH="$FAKE_BIN:$PATH" \
+    GENERATED_LOCKFILE="$NEW_LOCK" \
+    JNI_TAG="$NEW_TAG" \
+    UPSTREAM_FULL_SHA="$OVERRIDDEN_SHA" \
+    FAKE_GH_CALL_LOG="$CALL_LOG7" \
+    bash "$UPDATE_SCRIPT" >"$CASE7/out.log" 2>&1
+)
+
+if ! grep -q "patches/UPSTREAM_REF" "$CALL_LOG7" || ! grep -q "$OVERRIDDEN_SHA" "$CALL_LOG7" || ! grep -q "must be updated before release" "$CALL_LOG7"; then
+  echo "FAIL [overridden_upstream_ref]: expected override warning mentioning patches/UPSTREAM_REF in PR body" >&2
+  cat "$CALL_LOG7" >&2
+  exit 1
+fi
+
+COMMITTED_FILES7="$(git -C "$CASE7/remote.git" diff-tree --no-commit-id --name-only -r "refs/heads/${EXPECTED_BRANCH}")"
+if [ "$COMMITTED_FILES7" != ".github/actions/fetch-jni/jni-lock.json" ]; then
+  echo "FAIL [overridden_upstream_ref]: expected commit to touch only jni-lock.json, got: ${COMMITTED_FILES7}" >&2
+  exit 1
+fi
+echo "PASS [overridden_upstream_ref]: appended override warning to PR body while scoping commit to jni-lock.json"
+
 echo "ALL update_jni_lockfile_pr VERIFICATION CHECKS PASSED"
