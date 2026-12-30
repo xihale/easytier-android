@@ -490,6 +490,94 @@ class AppContainerStartupTest {
         }
 
     @Test
+    fun mainActivityColdStartSkipsRedundantAppLockForegroundCheckWhileWarmResumeAndPreInitRunIt(): Unit =
+        runBlocking {
+            val baseApp = RuntimeEnvironment.getApplication() as EasyTierApp
+            val keyguardManager = baseApp.getSystemService(KeyguardManager::class.java)
+            shadowOf(keyguardManager).setIsDeviceSecure(true)
+            baseApp.container.settingsRepository.setAppLockEnabled(true)
+            withTimeout(5_000) {
+                baseApp.container.settingsRepository.settings
+                    .first { it.appLockEnabled }
+            }
+
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            val callbacksField = Application::class.java.getDeclaredField("mActivityLifecycleCallbacks")
+            callbacksField.isAccessible = true
+
+            val coldApp = EasyTierApp()
+            attachMethod.invoke(coldApp, baseApp)
+            coldApp.onCreate()
+            @Suppress("UNCHECKED_CAST")
+            val coldCallbacks = callbacksField.get(coldApp) as List<Application.ActivityLifecycleCallbacks>
+            val coldActivity = MainActivity()
+
+            val preInitApp = EasyTierApp()
+            attachMethod.invoke(preInitApp, baseApp)
+            preInitApp.onCreate()
+            @Suppress("UNCHECKED_CAST")
+            val preInitCallbacks = callbacksField.get(preInitApp) as List<Application.ActivityLifecycleCallbacks>
+            val preInitActivity = MainActivity()
+
+            try {
+                // 1. Cold start: onActivityCreated runs before MainActivity.onCreate() initializes appLockManager
+                coldCallbacks.forEach { it.onActivityCreated(coldActivity, null) }
+                assertTrue(coldApp.container.appLockManager.isLocked.value)
+
+                // Flipping device security before first onActivityStarted proves the redundant onAppForeground() is skipped
+                shadowOf(keyguardManager).setIsDeviceSecure(false)
+                coldCallbacks.forEach { it.onActivityStarted(coldActivity) }
+                assertTrue(coldApp.container.appLockManager.isLocked.value)
+
+                // 2. Warm resume: stop -> start must run onAppForeground() and observe the updated device security
+                shadowOf(keyguardManager).setIsDeviceSecure(true)
+                coldCallbacks.forEach { it.onActivityStopped(coldActivity) }
+                assertTrue(coldApp.container.appLockManager.isLocked.value)
+                shadowOf(keyguardManager).setIsDeviceSecure(false)
+                coldCallbacks.forEach { it.onActivityStarted(coldActivity) }
+                assertFalse(coldApp.container.appLockManager.isLocked.value)
+                withTimeout(5_000) {
+                    baseApp.container.settingsRepository.settings
+                        .first { !it.appLockEnabled }
+                }
+                coldCallbacks.forEach { it.onActivityStopped(coldActivity) }
+                coldCallbacks.forEach { it.onActivityDestroyed(coldActivity) }
+                // Drain coldApp's pending auto-disable write (launched on Dispatchers.Default in part 2) before
+                // re-enabling, so the re-enable and part 3's fresh-repository boot-cache read observe enabled=true
+                // deterministically instead of racing the asynchronous write.
+                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+
+                // Re-enable appLockEnabled in store after auto-disable from the insecure warm resume check
+                shadowOf(keyguardManager).setIsDeviceSecure(true)
+                baseApp.container.settingsRepository.setAppLockEnabled(true)
+                withTimeout(5_000) {
+                    baseApp.container.settingsRepository.settings
+                        .first { it.appLockEnabled }
+                }
+
+                // 3. Pre-initialized background process: appLockManager exists before MainActivity.onCreate()
+                assertTrue(preInitApp.container.appLockManager.isLocked.value)
+                shadowOf(keyguardManager).setIsDeviceSecure(false)
+                preInitCallbacks.forEach { it.onActivityCreated(preInitActivity, null) }
+                preInitCallbacks.forEach { it.onActivityStarted(preInitActivity) }
+                assertFalse(preInitApp.container.appLockManager.isLocked.value)
+                preInitCallbacks.forEach { it.onActivityStopped(preInitActivity) }
+                preInitCallbacks.forEach { it.onActivityDestroyed(preInitActivity) }
+            } finally {
+                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+                preInitApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+                shadowOf(keyguardManager).setIsDeviceSecure(false)
+                baseApp.container.settingsRepository.setAppLockEnabled(false)
+                withTimeout(5_000) {
+                    baseApp.container.settingsRepository.settings
+                        .first { !it.appLockEnabled }
+                }
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+
+    @Test
     fun nonMainActivityOnActivityStartedLeavesContainerEngineAndVpnControllerUninitialized() =
         runBlocking {
             val freshApp = EasyTierApp()

@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /**
@@ -28,6 +30,21 @@ class AppLockManager internal constructor(
     private val elapsedRealtimeMs: () -> Long = SystemClock::elapsedRealtime,
     private val onDisableAppLock: suspend () -> Unit = {},
 ) {
+    private data class LockSettingsSnapshot(
+        val appLockEnabled: Boolean,
+        val appLockTimeoutSec: Int,
+        val lockQuickControls: Boolean,
+    ) {
+        companion object {
+            fun from(settings: AppSettings): LockSettingsSnapshot =
+                LockSettingsSnapshot(
+                    appLockEnabled = settings.appLockEnabled,
+                    appLockTimeoutSec = settings.appLockTimeoutSec,
+                    lockQuickControls = settings.lockQuickControls,
+                )
+        }
+    }
+
     constructor(
         appContext: Context,
         settingsRepository: SettingsRepository,
@@ -42,34 +59,64 @@ class AppLockManager internal constructor(
     )
 
     private val lock = Any()
-    private var latestSettings: AppSettings = initialSettings
+    private var latestSettings: LockSettingsSnapshot = LockSettingsSnapshot.from(initialSettings)
     private var hasUnlockedThisSession: Boolean = false
     private var backgroundedAtMs: Long? = null
 
+    private val initialDeviceSecure: Boolean =
+        if (initialSettings.appLockEnabled) isDeviceSecure() else true
+
     private val lockedState =
-        MutableStateFlow(initialSettings.appLockEnabled && isDeviceSecure())
+        MutableStateFlow(initialSettings.appLockEnabled && initialDeviceSecure)
     val isLocked: StateFlow<Boolean> = lockedState.asStateFlow()
 
     init {
+        if (initialSettings.appLockEnabled && !initialDeviceSecure) {
+            scope.launch { onDisableAppLock() }
+        }
         scope.launch {
-            settingsFlow.collect { settings ->
-                onSettingsUpdated(settings)
-            }
+            settingsFlow
+                .map { LockSettingsSnapshot.from(it) }
+                .distinctUntilChanged()
+                .collect { settings ->
+                    onSettingsUpdated(settings)
+                }
         }
     }
 
-    private fun onSettingsUpdated(settings: AppSettings) {
+    private fun onSettingsUpdated(settings: LockSettingsSnapshot) {
+        val shouldCheckDeviceSecurity =
+            synchronized(lock) {
+                val previous = latestSettings
+                latestSettings = settings
+                if (!settings.appLockEnabled) {
+                    lockedState.value = false
+                    hasUnlockedThisSession = false
+                    backgroundedAtMs = null
+                    false
+                } else if (
+                    previous.appLockEnabled == settings.appLockEnabled &&
+                    previous.appLockTimeoutSec == settings.appLockTimeoutSec
+                ) {
+                    false
+                } else {
+                    true
+                }
+            }
+        if (!shouldCheckDeviceSecurity) return
+
+        val deviceSecure = isDeviceSecure()
         var shouldDisableInStore = false
         synchronized(lock) {
-            latestSettings = settings
+            val current = latestSettings
             when {
-                !settings.appLockEnabled -> {
+                !current.appLockEnabled -> {
                     lockedState.value = false
                     hasUnlockedThisSession = false
                     backgroundedAtMs = null
                 }
 
-                !isDeviceSecure() -> {
+                !deviceSecure -> {
                     lockedState.value = false
                     hasUnlockedThisSession = false
                     backgroundedAtMs = null
@@ -81,7 +128,7 @@ class AppLockManager internal constructor(
                 }
 
                 else -> {
-                    checkTimeoutLocked(settings)
+                    checkTimeoutLocked(current)
                 }
             }
         }
@@ -92,15 +139,26 @@ class AppLockManager internal constructor(
 
     /** 应用从后台切回前台（首帧可见）时调用。 */
     fun onAppForeground() {
+        val shouldCheckDeviceSecurity =
+            synchronized(lock) {
+                if (!latestSettings.appLockEnabled) {
+                    lockedState.value = false
+                    backgroundedAtMs = null
+                    false
+                } else {
+                    true
+                }
+            }
+        if (!shouldCheckDeviceSecurity) return
+
+        val deviceSecure = isDeviceSecure()
         var shouldDisableInStore = false
         synchronized(lock) {
             val settings = latestSettings
             if (!settings.appLockEnabled) {
                 lockedState.value = false
                 backgroundedAtMs = null
-                return
-            }
-            if (!isDeviceSecure()) {
+            } else if (!deviceSecure) {
                 lockedState.value = false
                 hasUnlockedThisSession = false
                 backgroundedAtMs = null
@@ -119,13 +177,25 @@ class AppLockManager internal constructor(
 
     /** 所有 Activity 不可见（按 Home、切换系统对话框或息屏）时调用。 */
     fun onAppBackground() {
+        val shouldCheckDeviceSecurity =
+            synchronized(lock) {
+                if (!latestSettings.appLockEnabled) {
+                    backgroundedAtMs = null
+                    false
+                } else {
+                    true
+                }
+            }
+        if (!shouldCheckDeviceSecurity) return
+
+        val deviceSecure = isDeviceSecure()
         synchronized(lock) {
             val settings = latestSettings
             if (!settings.appLockEnabled) {
                 backgroundedAtMs = null
                 return
             }
-            if (!isDeviceSecure()) {
+            if (!deviceSecure) {
                 lockedState.value = false
                 backgroundedAtMs = null
                 return
@@ -170,8 +240,14 @@ class AppLockManager internal constructor(
 
     /** 立即锁定当前会话（需已开启应用锁且设备有锁屏凭据）。 */
     fun lockNow() {
+        val appLockEnabled = synchronized(lock) { latestSettings.appLockEnabled }
+        if (!appLockEnabled) return
+
+        val deviceSecure = isDeviceSecure()
+        if (!deviceSecure) return
+
         synchronized(lock) {
-            if (latestSettings.appLockEnabled && isDeviceSecure()) {
+            if (latestSettings.appLockEnabled) {
                 backgroundedAtMs = null
                 lockedState.value = true
             }
@@ -182,14 +258,29 @@ class AppLockManager internal constructor(
      * 判断快捷设置磁贴点击是否应被应用锁拦截。
      * 调用时会先按最新设置与后台宽限计时器刷新锁定状态。
      */
-    fun shouldBlockQuickControl(settings: AppSettings = latestSettings): Boolean {
+    fun shouldBlockQuickControl(settings: AppSettings? = null): Boolean {
+        val incomingSnapshot = settings?.let(LockSettingsSnapshot::from)
+        val shouldCheckDeviceSecurity =
+            synchronized(lock) {
+                val effective =
+                    if (incomingSnapshot != null) {
+                        latestSettings = incomingSnapshot
+                        incomingSnapshot
+                    } else {
+                        latestSettings
+                    }
+                effective.appLockEnabled && effective.lockQuickControls
+            }
+        if (!shouldCheckDeviceSecurity) return false
+
+        val deviceSecure = isDeviceSecure()
         var shouldDisableInStore = false
         val blocked =
             synchronized(lock) {
-                latestSettings = settings
-                if (!settings.appLockEnabled || !settings.lockQuickControls) {
+                val current = latestSettings
+                if (!current.appLockEnabled || !current.lockQuickControls) {
                     false
-                } else if (!isDeviceSecure()) {
+                } else if (!deviceSecure) {
                     lockedState.value = false
                     hasUnlockedThisSession = false
                     backgroundedAtMs = null
@@ -199,7 +290,7 @@ class AppLockManager internal constructor(
                     if (!hasUnlockedThisSession) {
                         lockedState.value = true
                     } else {
-                        checkTimeoutLocked(settings)
+                        checkTimeoutLocked(current)
                     }
                     lockedState.value
                 }
@@ -210,7 +301,7 @@ class AppLockManager internal constructor(
         return blocked
     }
 
-    private fun checkTimeoutLocked(settings: AppSettings) {
+    private fun checkTimeoutLocked(settings: LockSettingsSnapshot) {
         if (lockedState.value) return
         val bgAt = backgroundedAtMs ?: return
         val timeoutMs = settings.appLockTimeoutSec.coerceAtLeast(0) * 1_000L
