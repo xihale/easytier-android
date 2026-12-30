@@ -6,6 +6,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 UPDATE_SCRIPT="$SCRIPT_DIR/update_jni_lockfile_pr.sh"
 COMMIT_MSG_HOOK="$REPO_ROOT/.githooks/commit-msg"
 
+# Isolate tests from runner environment when executed inside GitHub Actions CI.
+unset GITHUB_ACTIONS GH_TOKEN GITHUB_STEP_SUMMARY
+
 TMP_ROOT="$(mktemp -d)"
 cleanup() {
   rm -rf "$TMP_ROOT"
@@ -35,8 +38,20 @@ case "$subcmd" in
     fi
     exit 0
     ;;
-  create|edit)
+  create)
     printf '%s\n' "$subcmd $*" >> "$FAKE_GH_CALL_LOG"
+    if [ "${FAKE_GH_CREATE_EXIT:-0}" -ne 0 ]; then
+      echo "pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)" >&2
+      exit "${FAKE_GH_CREATE_EXIT}"
+    fi
+    exit 0
+    ;;
+  edit)
+    printf '%s\n' "$subcmd $*" >> "$FAKE_GH_CALL_LOG"
+    if [ "${FAKE_GH_EDIT_EXIT:-0}" -ne 0 ]; then
+      echo "pull request edit failed: simulated API error" >&2
+      exit "${FAKE_GH_EDIT_EXIT}"
+    fi
     exit 0
     ;;
   *)
@@ -263,5 +278,126 @@ if ! sh "$COMMIT_MSG_HOOK" "$COMMIT_MSG_FILE5"; then
   exit 1
 fi
 echo "PASS [long_tag]: clamped long tag subject to satisfy Conventional Commits hook"
+
+# Case 6: Deletes newly pushed remote branch when gh pr create fails and logs diagnostics
+CASE6="$TMP_ROOT/case_create_failure_cleanup"
+setup_repo "$CASE6"
+CALL_LOG6="$CASE6/gh_calls.log"
+SUMMARY6="$CASE6/step_summary.md"
+: > "$CALL_LOG6"
+: > "$SUMMARY6"
+
+set +e
+(
+  cd "$CASE6/work"
+  PATH="$FAKE_BIN:$PATH" \
+    GENERATED_LOCKFILE="$NEW_LOCK" \
+    JNI_TAG="$NEW_TAG" \
+    GITHUB_STEP_SUMMARY="$SUMMARY6" \
+    FAKE_GH_CREATE_EXIT="1" \
+    FAKE_GH_CALL_LOG="$CALL_LOG6" \
+    bash "$UPDATE_SCRIPT" >"$CASE6/out.log" 2>&1
+)
+EXIT_CODE=$?
+set -e
+
+if [ "$EXIT_CODE" -eq 0 ]; then
+  echo "FAIL [create_failure_cleanup]: expected non-zero exit when gh pr create fails" >&2
+  cat "$CASE6/out.log" >&2
+  exit 1
+fi
+if git -C "$CASE6/remote.git" show-ref --verify --quiet "refs/heads/${EXPECTED_BRANCH}"; then
+  echo "FAIL [create_failure_cleanup]: expected orphaned remote branch '${EXPECTED_BRANCH}' to be deleted" >&2
+  cat "$CASE6/out.log" >&2
+  exit 1
+fi
+if ! grep -q "Deleted orphaned remote branch \`${EXPECTED_BRANCH}\`" "$SUMMARY6"; then
+  echo "FAIL [create_failure_cleanup]: expected branch cleanup note in GITHUB_STEP_SUMMARY" >&2
+  cat "$SUMMARY6" >&2
+  exit 1
+fi
+if ! grep -q "GraphQL: GitHub Actions is not permitted to create or approve pull requests" "$SUMMARY6"; then
+  echo "FAIL [create_failure_cleanup]: expected gh error details in GITHUB_STEP_SUMMARY" >&2
+  cat "$SUMMARY6" >&2
+  exit 1
+fi
+echo "PASS [create_failure_cleanup]: deleted orphaned remote branch and recorded summary on gh pr create failure"
+
+# Case 7: Preserves existing open PR remote branch when gh pr edit fails
+CASE7="$TMP_ROOT/case_edit_failure_preserves_branch"
+setup_repo "$CASE7"
+CALL_LOG7="$CASE7/gh_calls.log"
+SUMMARY7="$CASE7/step_summary.md"
+: > "$CALL_LOG7"
+: > "$SUMMARY7"
+
+set +e
+(
+  cd "$CASE7/work"
+  PATH="$FAKE_BIN:$PATH" \
+    GENERATED_LOCKFILE="$NEW_LOCK" \
+    JNI_TAG="$NEW_TAG" \
+    GITHUB_STEP_SUMMARY="$SUMMARY7" \
+    FAKE_GH_EXISTING_PR="330" \
+    FAKE_GH_EDIT_EXIT="1" \
+    FAKE_GH_CALL_LOG="$CALL_LOG7" \
+    bash "$UPDATE_SCRIPT" >"$CASE7/out.log" 2>&1
+)
+EXIT_CODE=$?
+set -e
+
+if [ "$EXIT_CODE" -eq 0 ]; then
+  echo "FAIL [edit_failure_preserves_branch]: expected non-zero exit when gh pr edit fails" >&2
+  cat "$CASE7/out.log" >&2
+  exit 1
+fi
+if ! git -C "$CASE7/remote.git" show-ref --verify --quiet "refs/heads/${EXPECTED_BRANCH}"; then
+  echo "FAIL [edit_failure_preserves_branch]: expected existing PR branch '${EXPECTED_BRANCH}' to remain intact" >&2
+  cat "$CASE7/out.log" >&2
+  exit 1
+fi
+if ! grep -q "kept intact for existing open PR #330" "$SUMMARY7"; then
+  echo "FAIL [edit_failure_preserves_branch]: expected preserved branch note in GITHUB_STEP_SUMMARY" >&2
+  cat "$SUMMARY7" >&2
+  exit 1
+fi
+echo "PASS [edit_failure_preserves_branch]: preserved existing PR branch on gh pr edit failure"
+
+# Case 8: Fails fast in GitHub Actions when GH_TOKEN is missing before pushing any branch
+CASE8="$TMP_ROOT/case_missing_token_actions"
+setup_repo "$CASE8"
+CALL_LOG8="$CASE8/gh_calls.log"
+: > "$CALL_LOG8"
+
+set +e
+(
+  cd "$CASE8/work"
+  PATH="$FAKE_BIN:$PATH" \
+    GITHUB_ACTIONS="true" \
+    GH_TOKEN="" \
+    GENERATED_LOCKFILE="$NEW_LOCK" \
+    JNI_TAG="$NEW_TAG" \
+    FAKE_GH_CALL_LOG="$CALL_LOG8" \
+    bash "$UPDATE_SCRIPT" >"$CASE8/out.log" 2>&1
+)
+EXIT_CODE=$?
+set -e
+
+if [ "$EXIT_CODE" -eq 0 ] || [ -s "$CALL_LOG8" ]; then
+  echo "FAIL [missing_token_actions]: expected non-zero exit and zero gh calls when GH_TOKEN is empty in Actions" >&2
+  cat "$CASE8/out.log" >&2
+  exit 1
+fi
+if git -C "$CASE8/remote.git" show-ref --verify --quiet "refs/heads/${EXPECTED_BRANCH}"; then
+  echo "FAIL [missing_token_actions]: expected no branch push when GH_TOKEN is missing in Actions" >&2
+  cat "$CASE8/out.log" >&2
+  exit 1
+fi
+if ! grep -q "JNI_LOCKFILE_APP_CLIENT_ID" "$CASE8/out.log"; then
+  echo "FAIL [missing_token_actions]: expected actionable error mentioning secret names" >&2
+  cat "$CASE8/out.log" >&2
+  exit 1
+fi
+echo "PASS [missing_token_actions]: failed fast before pushing when GH_TOKEN is missing in GitHub Actions"
 
 echo "ALL update_jni_lockfile_pr VERIFICATION CHECKS PASSED"

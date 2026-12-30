@@ -313,13 +313,62 @@ jobs:
   update-lockfile:
     needs: [build, publish]
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
+      - name: Check lockfile PR authentication secrets
+        id: auth-config
+        env:
+          APP_CLIENT_ID: ${{ secrets.JNI_LOCKFILE_APP_CLIENT_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.JNI_LOCKFILE_APP_PRIVATE_KEY }}
+          BOT_TOKEN: ${{ secrets.JNI_LOCKFILE_BOT_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -n "${APP_CLIENT_ID}" ] && [ -n "${APP_PRIVATE_KEY}" ]; then
+            echo "mode=app" >> "$GITHUB_OUTPUT"
+          elif [ -n "${APP_CLIENT_ID}" ] || [ -n "${APP_PRIVATE_KEY}" ]; then
+            echo "::error::Incomplete GitHub App configuration: both JNI_LOCKFILE_APP_CLIENT_ID and JNI_LOCKFILE_APP_PRIVATE_KEY must be set." >&2
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### Lockfile PR authentication misconfigured"
+                echo ""
+                echo "Both \`JNI_LOCKFILE_APP_CLIENT_ID\` and \`JNI_LOCKFILE_APP_PRIVATE_KEY\` must be configured together, or unset both to fall back to \`JNI_LOCKFILE_BOT_TOKEN\`."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          elif [ -n "${BOT_TOKEN}" ]; then
+            echo "mode=pat" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Missing lockfile PR credentials: configure GitHub App secrets (JNI_LOCKFILE_APP_CLIENT_ID and JNI_LOCKFILE_APP_PRIVATE_KEY) or fallback fine-grained PAT secret (JNI_LOCKFILE_BOT_TOKEN) with contents:write and pull-requests:write on this repository." >&2
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              {
+                echo "### Missing lockfile PR credentials"
+                echo ""
+                echo "Configure either:"
+                echo "- GitHub App secrets \`JNI_LOCKFILE_APP_CLIENT_ID\` and \`JNI_LOCKFILE_APP_PRIVATE_KEY\`, or"
+                echo "- Fallback fine-grained PAT secret \`JNI_LOCKFILE_BOT_TOKEN\`."
+                echo ""
+                echo "Grant only \`contents: write\` and \`pull-requests: write\` on this repository so automated lockfile PRs trigger required CI checks."
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+            exit 1
+          fi
+
+      - name: Mint GitHub App token
+        id: app-token
+        if: steps.auth-config.outputs.mode == 'app'
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ secrets.JNI_LOCKFILE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.JNI_LOCKFILE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
+          token: ${{ steps.app-token.outputs.token || secrets.JNI_LOCKFILE_BOT_TOKEN }}
 
       - name: Download JNI release artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -329,7 +378,7 @@ jobs:
 
       - name: Open or update jni-lock.json pull request
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ steps.app-token.outputs.token || secrets.JNI_LOCKFILE_BOT_TOKEN }}
           GENERATED_LOCKFILE: ${{ runner.temp }}/jni/jni-lock.json
           JNI_TAG: ${{ needs.build.outputs.tag }}
           BASE_BRANCH: main

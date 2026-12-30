@@ -80,6 +80,11 @@ fi
 COMMIT_HEADER="ci(jni): ${COMMIT_SUBJECT}"
 COMMIT_BODY="$(printf 'Update %s:\n- tag: %s\n- patches_sha256: %s' "$TARGET_LOCKFILE" "$TAG" "$PATCHES_SHA256")"
 
+if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -z "${GH_TOKEN:-}" ]; then
+  echo "update_jni_lockfile_pr: GH_TOKEN is not set; configure GitHub App secrets (JNI_LOCKFILE_APP_CLIENT_ID and JNI_LOCKFILE_APP_PRIVATE_KEY) or fallback PAT secret (JNI_LOCKFILE_BOT_TOKEN)." >&2
+  exit 1
+fi
+
 git checkout -B "$BRANCH_NAME"
 git add -- "$TARGET_LOCKFILE"
 GIT_AUTHOR_NAME="$GIT_AUTHOR_NAME" \
@@ -87,8 +92,6 @@ GIT_AUTHOR_NAME="$GIT_AUTHOR_NAME" \
   GIT_COMMITTER_NAME="$GIT_COMMITTER_NAME" \
   GIT_COMMITTER_EMAIL="$GIT_COMMITTER_EMAIL" \
   git commit -m "$COMMIT_HEADER" -m "$COMMIT_BODY"
-
-git push --force origin "HEAD:refs/heads/${BRANCH_NAME}"
 
 PR_TITLE="$COMMIT_HEADER"
 PR_BODY="$(printf "Automated lockfile update after publishing JNI release \`%s\`.\n\n- Target file: \`%s\`\n- Release tag: \`%s\`\n- \`patches_sha256\`: \`%s\`" \
@@ -98,10 +101,66 @@ if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "$
 fi
 
 EXISTING_PR="$(gh pr list --base "$BASE_BRANCH" --head "$BRANCH_NAME" --state open --json number --jq '.[0].number // empty')"
+
+git push --force origin "HEAD:refs/heads/${BRANCH_NAME}"
+
 if [ -n "$EXISTING_PR" ]; then
   echo "update_jni_lockfile_pr: updating existing PR #${EXISTING_PR} for branch ${BRANCH_NAME}"
-  gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY"
+  set +e
+  PR_EDIT_OUTPUT="$(gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body "$PR_BODY" 2>&1)"
+  PR_EDIT_STATUS=$?
+  set -e
+  if [ "$PR_EDIT_STATUS" -ne 0 ]; then
+    printf '%s\n' "$PR_EDIT_OUTPUT" >&2
+    echo "update_jni_lockfile_pr: gh pr edit failed for existing PR #${EXISTING_PR} (exit ${PR_EDIT_STATUS}); keeping remote branch ${BRANCH_NAME} intact" >&2
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+      {
+        echo "### Failed to update existing \`jni-lock.json\` pull request #${EXISTING_PR}"
+        echo ""
+        echo "- Release tag: \`${TAG}\`"
+        echo "- Branch: \`${BRANCH_NAME}\` (kept intact for existing open PR #${EXISTING_PR})"
+        echo ""
+        echo '```text'
+        printf '%s\n' "$PR_EDIT_OUTPUT"
+        echo '```'
+      } >> "$GITHUB_STEP_SUMMARY"
+    fi
+    exit "$PR_EDIT_STATUS"
+  fi
+  if [ -n "$PR_EDIT_OUTPUT" ]; then
+    printf '%s\n' "$PR_EDIT_OUTPUT"
+  fi
 else
   echo "update_jni_lockfile_pr: creating PR for branch ${BRANCH_NAME} -> ${BASE_BRANCH}"
-  gh pr create --base "$BASE_BRANCH" --head "$BRANCH_NAME" --title "$PR_TITLE" --body "$PR_BODY"
+  set +e
+  PR_CREATE_OUTPUT="$(gh pr create --base "$BASE_BRANCH" --head "$BRANCH_NAME" --title "$PR_TITLE" --body "$PR_BODY" 2>&1)"
+  PR_CREATE_STATUS=$?
+  set -e
+  if [ "$PR_CREATE_STATUS" -ne 0 ]; then
+    printf '%s\n' "$PR_CREATE_OUTPUT" >&2
+    echo "update_jni_lockfile_pr: gh pr create failed (exit ${PR_CREATE_STATUS}); deleting remote branch ${BRANCH_NAME}" >&2
+    CLEANUP_MSG="Deleted orphaned remote branch \`${BRANCH_NAME}\`."
+    if ! git push origin ":refs/heads/${BRANCH_NAME}"; then
+      echo "update_jni_lockfile_pr: warning: failed to delete remote branch ${BRANCH_NAME}" >&2
+      CLEANUP_MSG="Warning: failed to delete remote branch \`${BRANCH_NAME}\`; manual cleanup is required."
+    fi
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+      {
+        echo "### Failed to open \`jni-lock.json\` pull request"
+        echo ""
+        echo "- Release tag: \`${TAG}\`"
+        echo "- Branch: \`${BRANCH_NAME}\`"
+        echo "- Cleanup: ${CLEANUP_MSG}"
+        echo "- Next step: verify \`JNI_LOCKFILE_APP_CLIENT_ID\` / \`JNI_LOCKFILE_APP_PRIVATE_KEY\` or \`JNI_LOCKFILE_BOT_TOKEN\` has \`contents: write\` and \`pull-requests: write\` permissions on this repository."
+        echo ""
+        echo '```text'
+        printf '%s\n' "$PR_CREATE_OUTPUT"
+        echo '```'
+      } >> "$GITHUB_STEP_SUMMARY"
+    fi
+    exit "$PR_CREATE_STATUS"
+  fi
+  if [ -n "$PR_CREATE_OUTPUT" ]; then
+    printf '%s\n' "$PR_CREATE_OUTPUT"
+  fi
 fi
