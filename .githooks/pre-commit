@@ -189,6 +189,9 @@ run_staged_script_test "JNI symbol verification" ".github/scripts/test_verify_jn
 run_staged_script_test "JNI lockfile PR" ".github/scripts/test_update_jni_lockfile_pr.sh" \
     .github/scripts/update_jni_lockfile_pr.sh .github/scripts/test_update_jni_lockfile_pr.sh .githooks/commit-msg
 
+run_staged_script_test "GitHub environments audit" ".github/scripts/test_check_github_environments.sh" \
+    .github/scripts/check_github_environments.sh .github/scripts/test_check_github_environments.sh
+
 run_linter_on_files() {
     linter_cmd="$1"
     file_list="$2"
