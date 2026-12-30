@@ -192,6 +192,9 @@ run_staged_script_test "JNI lockfile PR" ".github/scripts/test_update_jni_lockfi
 run_staged_script_test "GitHub environments audit" ".github/scripts/test_check_github_environments.sh" \
     .github/scripts/check_github_environments.sh .github/scripts/test_check_github_environments.sh
 
+run_staged_script_test "patches SHA-256" ".github/scripts/test_compute_patches_sha256.sh" \
+    .github/scripts/compute-patches-sha256.sh .github/scripts/test_compute_patches_sha256.sh .github/workflows/jni-build.yml
+
 run_linter_on_files() {
     linter_cmd="$1"
     file_list="$2"

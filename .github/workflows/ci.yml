@@ -82,6 +82,9 @@ jobs:
       - name: Test patch verification script
         run: bash .github/scripts/test_verify_patches.sh
 
+      - name: Test patches SHA-256 script
+        run: bash .github/scripts/test_compute_patches_sha256.sh
+
       - name: Test JNI symbol verification script
         run: bash .github/scripts/test_verify_jni_symbols.sh
 
