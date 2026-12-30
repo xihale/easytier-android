@@ -137,6 +137,13 @@ internal interface VpnServiceActions {
         sessionStartWallClockMs: Long?,
     ) = startForeground(context, text)
 
+    fun updateForegroundNotification(
+        context: Context,
+        text: String,
+        sessionStartWallClockMs: Long? = null,
+        trafficSummary: String? = null,
+    ) = startForeground(context, text, sessionStartWallClockMs)
+
     fun stopForeground(context: Context)
 }
 
@@ -204,6 +211,18 @@ private object DefaultVpnServiceActions : VpnServiceActions {
         text: String,
         sessionStartWallClockMs: Long?,
     ) = EasyTierForegroundService.start(context, text, sessionStartWallClockMs = sessionStartWallClockMs)
+
+    override fun updateForegroundNotification(
+        context: Context,
+        text: String,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) = EasyTierForegroundService.updateNotification(
+        context = context,
+        text = text,
+        sessionStartWallClockMs = sessionStartWallClockMs,
+        trafficSummary = trafficSummary,
+    )
 
     override fun stopForeground(context: Context) = EasyTierForegroundService.stop(context)
 }
@@ -288,6 +307,12 @@ internal interface VpnPlatformBridge : SleepAlarmScheduler {
         text: String,
         sessionStartWallClockMs: Long?,
     ) = startForegroundService(text)
+
+    fun updateForegroundNotification(
+        text: String,
+        sessionStartWallClockMs: Long? = null,
+        trafficSummary: String? = null,
+    ) = startForegroundService(text, sessionStartWallClockMs)
 
     fun stopForegroundService()
 
@@ -413,6 +438,19 @@ internal class AndroidVpnPlatformBridge(
         EasyTierForegroundService.start(context, text, sessionStartWallClockMs = sessionStartWallClockMs)
     }
 
+    override fun updateForegroundNotification(
+        text: String,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) {
+        EasyTierForegroundService.updateNotification(
+            context = context,
+            text = text,
+            sessionStartWallClockMs = sessionStartWallClockMs,
+            trafficSummary = trafficSummary,
+        )
+    }
+
     override fun stopForegroundService() {
         EasyTierForegroundService.stop(context)
     }
@@ -515,6 +553,7 @@ class VpnController internal constructor(
     screenSleepMonitorFactory: ((ScreenSleepSnapshot) -> Unit) -> ScreenSleepMonitorPort,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val globalNetReloadDebounceMs: Long = GLOBAL_NET_RELOAD_DEBOUNCE_MS,
+    private val connectWatchdogTimeoutMs: Long = CONNECT_WATCHDOG_TIMEOUT_MS,
     private val selfPackageName: String? = null,
     private val startEngineInstance: suspend (SavedNetwork, String, Boolean, Boolean) -> Result<Unit> =
         { net, toml, resetIdleClock, enableFastBootstrap ->
@@ -535,6 +574,10 @@ class VpnController internal constructor(
     private val stopAllEngineInstances: suspend (() -> Boolean) -> Unit = { shouldProceed ->
         engine.stopAll(shouldProceed = shouldProceed)
     },
+    private val failEngineInstance: suspend (String, String, () -> Boolean) -> Unit =
+        { networkId, message, shouldProceed ->
+            engine.failInstance(networkId, message, shouldProceed = shouldProceed)
+        },
     private val restartEngineInstance: suspend (SavedNetwork, String) -> Result<Unit> = { net, toml ->
         engine.restart(net, toml)
     },
@@ -649,6 +692,17 @@ class VpnController internal constructor(
                     text: String,
                     sessionStartWallClockMs: Long?,
                 ) = serviceActions.startForeground(context, text, sessionStartWallClockMs)
+
+                override fun updateForegroundNotification(
+                    text: String,
+                    sessionStartWallClockMs: Long?,
+                    trafficSummary: String?,
+                ) = serviceActions.updateForegroundNotification(
+                    context = context,
+                    text = text,
+                    sessionStartWallClockMs = sessionStartWallClockMs,
+                    trafficSummary = trafficSummary,
+                )
 
                 override fun stopForegroundService() = serviceActions.stopForeground(context)
 
@@ -1388,11 +1442,13 @@ class VpnController internal constructor(
             }
         }
         scope.launch {
-            // 亮屏期间按 5s 节流刷新通知栏 RX/TX 流量摘要；息屏或休眠时不触发通知 IPC
+            // 亮屏期间按 5s 节流刷新通知栏 RX/TX 流量摘要；息屏或休眠时不触发通知 IPC。
+            // 仅在 startMutex 内读取内存快照（沿用缓存的出口节点标签，不重算出口节点也不推送磁贴），
+            // 释放锁后再派发原地通知刷新，避免持锁阻塞控制器操作。
             engine.notificationTrafficSummary.collect { summary ->
                 if (!isServiceActive() || _isSleeping.value || !screenSleepMonitor.screenInteractive) return@collect
                 if (summary == null || summary == lastNotifiedTrafficSummary) return@collect
-                val fgUpdate =
+                val trafficUpdate =
                     startMutex.withLock {
                         if (!isServiceActive() || _isSleeping.value || !screenSleepMonitor.screenInteractive) {
                             return@withLock null
@@ -1400,15 +1456,15 @@ class VpnController internal constructor(
                         if (activeBatchSyncCount.get() > 0) return@withLock null
                         lastNotifiedTrafficSummary = summary
                         if (vpnEnabled) {
-                            if (activeTunOwner != null) {
-                                refreshVpnNotificationLocked()
-                            }
-                            null
+                            captureVpnTrafficNotificationSnapshotLocked(summary)
                         } else if (runningConfigs.isNotEmpty() && lastNotifiedNoTunText != null) {
                             val text = currentNoTunNotificationText(trafficSummary = summary)
                             if (text != lastNotifiedNoTunText) {
                                 lastNotifiedNoTunText = text
-                                text to ensureSessionStartWallClockMsLocked()
+                                TrafficNotificationUpdate.NoTun(
+                                    text = text,
+                                    sessionStartWallClockMs = ensureSessionStartWallClockMsLocked(),
+                                )
                             } else {
                                 null
                             }
@@ -1416,10 +1472,37 @@ class VpnController internal constructor(
                             null
                         }
                     }
-                fgUpdate?.let { (text, startMs) ->
-                    if (isServiceActive() && !_isSleeping.value) {
-                        platform.startForegroundService(text, startMs)
+                when (trafficUpdate) {
+                    is TrafficNotificationUpdate.Vpn -> {
+                        if (isServiceActive() && !_isSleeping.value) {
+                            runCatching {
+                                platform.updateVpnNotification(
+                                    displayName = trafficUpdate.displayName,
+                                    activeNetworkNames = trafficUpdate.activeNetworkNames,
+                                    activeExitNodeLabel = trafficUpdate.exitNodeLabel,
+                                    sessionStartWallClockMs = trafficUpdate.sessionStartWallClockMs,
+                                    trafficSummary = trafficUpdate.trafficSummary,
+                                )
+                            }.onFailure { err ->
+                                platform.logW(TAG, "刷新 VPN 流量通知失败: ${err.message}")
+                            }
+                        }
                     }
+
+                    is TrafficNotificationUpdate.NoTun -> {
+                        if (isServiceActive() && !_isSleeping.value) {
+                            runCatching {
+                                platform.updateForegroundNotification(
+                                    text = trafficUpdate.text,
+                                    sessionStartWallClockMs = trafficUpdate.sessionStartWallClockMs,
+                                )
+                            }.onFailure { err ->
+                                platform.logW(TAG, "刷新前台保活流量通知失败: ${err.message}")
+                            }
+                        }
+                    }
+
+                    null -> {}
                 }
             }
         }
@@ -1876,6 +1959,35 @@ class VpnController internal constructor(
         return parts.joinToString(", ").takeIf { it.isNotEmpty() }
     }
 
+    private sealed interface TrafficNotificationUpdate {
+        data class Vpn(
+            val displayName: String,
+            val activeNetworkNames: List<String>,
+            val exitNodeLabel: String?,
+            val sessionStartWallClockMs: Long,
+            val trafficSummary: String,
+        ) : TrafficNotificationUpdate
+
+        data class NoTun(
+            val text: String,
+            val sessionStartWallClockMs: Long,
+        ) : TrafficNotificationUpdate
+    }
+
+    private fun captureVpnTrafficNotificationSnapshotLocked(summary: String): TrafficNotificationUpdate.Vpn? {
+        val owner = activeTunOwner ?: return null
+        val ownerSpec = establishedTunSpecs[owner] ?: return null
+        val activeNames = activeVpnNetworkNamesLocked()
+        if (activeNames.isEmpty()) return null
+        return TrafficNotificationUpdate.Vpn(
+            displayName = ownerSpec.displayName,
+            activeNetworkNames = activeNames,
+            exitNodeLabel = lastNotifiedExitNodeLabel,
+            sessionStartWallClockMs = ensureSessionStartWallClockMsLocked(),
+            trafficSummary = summary,
+        )
+    }
+
     private fun refreshVpnNotificationLocked(states: Map<String, InstanceState> = engine.states.value) {
         refreshVpnNotificationLocked(
             states = states,
@@ -2053,14 +2165,22 @@ class VpnController internal constructor(
                 return Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
             }
             val msg = platform.getString(R.string.error_no_network)
-            startMutex.withLock {
-                if (lifecycleEpoch.get() != startEpoch) {
-                    return Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
-                }
-                displayNames[network.id] = network.config.networkName
-                engine.updateDisplayName(network.id, network.config.networkName)
-                engine.failInstance(network.id, msg)
-                emitServiceError(msg)
+            val opGen =
+                startMutex.withLock {
+                    if (lifecycleEpoch.get() != startEpoch) {
+                        return@withLock null
+                    }
+                    displayNames[network.id] = network.config.networkName
+                    engine.updateDisplayName(network.id, network.config.networkName)
+                    val gen = nextNetworkOpGenerationLocked(network.id)
+                    emitServiceError(msg)
+                    gen
+                } ?: return Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
+            val shouldProceed = {
+                lifecycleEpoch.get() == startEpoch && networkOpGenerations[network.id] == opGen
+            }
+            if (shouldProceed()) {
+                failEngineInstance(network.id, msg, shouldProceed)
             }
             return Result.failure(IllegalStateException(msg))
         }
@@ -2582,6 +2702,14 @@ class VpnController internal constructor(
         return commitResult.startedCount
     }
 
+    private data class WatchdogAbortPlan(
+        val networkId: String,
+        val message: String,
+        val epoch: Long,
+        val opGen: Long,
+        val teardownPlan: ServiceTeardownPlan?,
+    )
+
     private fun scheduleConnectWatchdog(
         networkId: String,
         config: NetworkConfig,
@@ -2591,11 +2719,11 @@ class VpnController internal constructor(
         val watchdogEpoch = lifecycleEpoch.get()
         connectWatchdogJobs[networkId] =
             scope.launch {
-                delay(CONNECT_WATCHDOG_TIMEOUT_MS)
+                delay(connectWatchdogTimeoutMs)
                 if (!_serviceRunning.value || lifecycleEpoch.get() != watchdogEpoch) return@launch
                 if (runningConfigs[networkId] == null) return@launch
                 val snap = connectivityMonitor.querySnapshot()
-                val teardownPlan =
+                val abortPlan =
                     startMutex.withLock {
                         connectWatchdogJobs.remove(networkId)
                         if (!_serviceRunning.value || lifecycleEpoch.get() != watchdogEpoch) return@withLock null
@@ -2616,12 +2744,21 @@ class VpnController internal constructor(
 
                         if (shouldAbortOnWatchdog(autoRecoverMode)) {
                             val message = platform.getString(failureReason.messageRes)
-                            clearInstanceLocked(networkId)
-                            engine.failInstance(networkId, message)
+                            val opGen = clearInstanceLocked(networkId)
                             emitServiceError(message)
-                            if (runningConfigs.isEmpty()) {
-                                return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
-                            }
+                            val teardownPlan =
+                                if (runningConfigs.isEmpty()) {
+                                    prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+                                } else {
+                                    null
+                                }
+                            return@withLock WatchdogAbortPlan(
+                                networkId = networkId,
+                                message = message,
+                                epoch = watchdogEpoch,
+                                opGen = opGen,
+                                teardownPlan = teardownPlan,
+                            )
                         } else {
                             val network = runningNetworks[networkId] ?: return@withLock null
                             platform.logW(TAG, "实例 ${displayNameFor(networkId)} 建连超时（原因=$failureReason），保持常驻并继续等待恢复")
@@ -2634,7 +2771,21 @@ class VpnController internal constructor(
                         }
                         null
                     }
-                teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+                if (abortPlan != null) {
+                    val shouldProceed =
+                        if (abortPlan.teardownPlan != null) {
+                            { lifecycleEpoch.get() == abortPlan.teardownPlan.epoch }
+                        } else {
+                            {
+                                lifecycleEpoch.get() == abortPlan.epoch &&
+                                    networkOpGenerations[abortPlan.networkId] == abortPlan.opGen
+                            }
+                        }
+                    if (shouldProceed()) {
+                        failEngineInstance(abortPlan.networkId, abortPlan.message, shouldProceed)
+                    }
+                    abortPlan.teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+                }
             }
     }
 

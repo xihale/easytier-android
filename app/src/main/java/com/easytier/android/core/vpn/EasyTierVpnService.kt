@@ -94,6 +94,17 @@ class EasyTierVpnService : VpnService() {
     @Volatile
     private var stopped = false
 
+    @Volatile
+    private var inForeground = false
+
+    private val notificationPendingIntents by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        OngoingNotificationPendingIntents.create(
+            context = this,
+            stopActionIntent = Intent(this, EasyTierVpnService::class.java).setAction(ACTION_STOP),
+            reconnectActionIntent = Intent(this, EasyTierVpnService::class.java).setAction(ACTION_RECONNECT),
+        )
+    }
+
     override fun onCreate() {
         super.onCreate()
         activeServiceRef.set(WeakReference(this))
@@ -442,25 +453,83 @@ class EasyTierVpnService : VpnService() {
         sessionStartWallClockMs: Long? = null,
         includeReconnectAction: Boolean = false,
     ) {
-        safeStartForeground(
-            gate = startGate,
+        val entered =
+            safeStartForeground(
+                gate = startGate,
+                notificationId = NOTIFICATION_ID,
+                notification =
+                    buildOngoingNotification(
+                        channelId = CHANNEL_ID,
+                        text = text,
+                        pendingIntents = notificationPendingIntents,
+                        sessionStartWallClockMs = sessionStartWallClockMs,
+                        includeReconnectAction = includeReconnectAction,
+                    ),
+                logTag = TAG,
+            )
+        if (entered && !stopped) {
+            inForeground = true
+        }
+    }
+
+    private fun tryUpdateNotificationInPlace(
+        displayName: String,
+        activeNetworkNames: List<String>,
+        exitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        hasTrafficSummary: Boolean,
+        trafficSummary: String?,
+    ): Boolean {
+        if (!inForeground || stopped || startGate.hasPendingStart()) return false
+        val rawDisplayName = displayName.takeIf { it.isNotBlank() }
+        var resolvedDisplayName = rawDisplayName.orEmpty()
+        var targetActiveNetworkNames = emptyList<String>()
+        var resolvedSessionStartMs: Long? = null
+        var resolvedTrafficSummary: String? = null
+        val updated =
+            synchronized(fdLock) {
+                if (!inForeground || stopped || startGate.hasPendingStart()) return@synchronized false
+                val active = vpnInterface != null || applyJob?.isActive == true
+                if (!active) return@synchronized false
+                if (resolvedDisplayName.isEmpty()) {
+                    resolvedDisplayName = appliedSpec?.displayName.orEmpty()
+                }
+                targetActiveNetworkNames =
+                    normalizeActiveNetworkNames(
+                        activeNetworkNames = activeNetworkNames,
+                        fallbackInstanceName = resolvedDisplayName,
+                    )
+                appliedActiveNetworkNames = targetActiveNetworkNames
+                appliedExitNodeLabel = exitNodeLabel
+                if (sessionStartWallClockMs != null) {
+                    appliedSessionStartMs = sessionStartWallClockMs
+                }
+                if (hasTrafficSummary) {
+                    appliedTrafficSummary = trafficSummary
+                }
+                resolvedSessionStartMs = appliedSessionStartMs
+                resolvedTrafficSummary = appliedTrafficSummary
+                notificationMetadataVersion++
+                true
+            }
+        if (!updated) return false
+        val notification =
+            buildOngoingNotification(
+                channelId = CHANNEL_ID,
+                text =
+                    formatRunningNotificationText(
+                        activeNetworkNames = targetActiveNetworkNames,
+                        fallbackInstanceName = resolvedDisplayName,
+                        exitNodeLabel = exitNodeLabel,
+                        trafficSummary = resolvedTrafficSummary,
+                    ),
+                pendingIntents = notificationPendingIntents,
+                sessionStartWallClockMs = resolvedSessionStartMs,
+                includeReconnectAction = true,
+            )
+        return postNotificationInPlace(
             notificationId = NOTIFICATION_ID,
-            notification =
-                buildOngoingNotification(
-                    channelId = CHANNEL_ID,
-                    text = text,
-                    stopActionIntent =
-                        Intent(this, EasyTierVpnService::class.java)
-                            .setAction(ACTION_STOP),
-                    sessionStartWallClockMs = sessionStartWallClockMs,
-                    reconnectActionIntent =
-                        if (includeReconnectAction) {
-                            Intent(this, EasyTierVpnService::class.java)
-                                .setAction(ACTION_RECONNECT)
-                        } else {
-                            null
-                        },
-                ),
+            notification = notification,
             logTag = TAG,
         )
     }
@@ -627,6 +696,7 @@ class EasyTierVpnService : VpnService() {
         val old =
             synchronized(fdLock) {
                 stopped = true
+                inForeground = false
                 appliedSpec = null
                 appliedActiveNetworkNames = emptyList()
                 appliedExitNodeLabel = null
@@ -930,6 +1000,7 @@ class EasyTierVpnService : VpnService() {
         }
         startGate.clearPendingStart()
         stopped = true
+        inForeground = false
         scope.cancel()
         stopVpn()
         runIgnoringExceptions {
@@ -986,7 +1057,7 @@ class EasyTierVpnService : VpnService() {
     companion object {
         private const val TAG = "EasyTierVpnService"
         private const val CHANNEL_ID = "easytier_vpn"
-        private const val NOTIFICATION_ID = 1
+        internal const val NOTIFICATION_ID = 1
 
         const val EXTRA_INSTANCE_NAME = "instance_name"
         const val EXTRA_ACTIVE_NETWORK_NAMES = "active_network_names"
@@ -1149,14 +1220,29 @@ class EasyTierVpnService : VpnService() {
                 )
             val normalizedExitNodeLabel = normalizeExitNodeLabel(exitNodeLabel)
             val normalizedTrafficSummary = normalizeTrafficSummary(trafficSummary)
+            val normalizedSessionStartMs = sessionStartWallClockMs?.takeIf { it > 0L }
+            val activeService = activeServiceRef.get()?.get()
+            if (activeService != null &&
+                !startGate.hasPendingStart() &&
+                activeService.tryUpdateNotificationInPlace(
+                    displayName = displayName,
+                    activeNetworkNames = normalizedActiveNames,
+                    exitNodeLabel = normalizedExitNodeLabel,
+                    sessionStartWallClockMs = normalizedSessionStartMs,
+                    hasTrafficSummary = normalizedTrafficSummary != null,
+                    trafficSummary = normalizedTrafficSummary,
+                )
+            ) {
+                return
+            }
             val intent =
                 Intent(context, EasyTierVpnService::class.java)
                     .setAction(ACTION_UPDATE_NOTIFICATION)
                     .putExtra(EXTRA_DISPLAY_NAME, displayName)
                     .putStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES, ArrayList(normalizedActiveNames))
                     .putExtra(EXTRA_EXIT_NODE_LABEL, normalizedExitNodeLabel)
-            if (sessionStartWallClockMs != null && sessionStartWallClockMs > 0L) {
-                intent.putExtra(EXTRA_SESSION_START_MS, sessionStartWallClockMs)
+            if (normalizedSessionStartMs != null) {
+                intent.putExtra(EXTRA_SESSION_START_MS, normalizedSessionStartMs)
             }
             if (normalizedTrafficSummary != null) {
                 intent.putExtra(EXTRA_TRAFFIC_SUMMARY, normalizedTrafficSummary)
