@@ -2717,7 +2717,7 @@ class StatusProjectionTest {
             projectStatusUiState(ticks[i % ticks.size], saved)
             projectStatusTrafficSummary(ticks[i % ticks.size])
             projectPeerLiveMetrics(ticks[i % ticks.size], saved)
-            projectLocalNodes(ticks[i % ticks.size], saved)
+            projectLocalNodesFromStates(ticks[i % ticks.size], saved)
         }
 
         val iterations = 100
@@ -2735,7 +2735,7 @@ class StatusProjectionTest {
             val tick = ticks[i % ticks.size]
             val traffic = projectStatusTrafficSummary(tick)
             val metrics = projectPeerLiveMetrics(tick, saved)
-            val local = projectLocalNodes(tick, saved)
+            val local = projectLocalNodesFromStates(tick, saved)
             afterChecksum += traffic.rxTotal + metrics.size + local.items.size
         }
         val afterTotalNs = System.nanoTime() - afterStartNs

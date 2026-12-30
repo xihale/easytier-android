@@ -2743,11 +2743,6 @@ internal fun alwaysOnVpnRowSubtitleRes(
     enableVpn: Boolean = true,
 ): Int = resolveAlwaysOnVpnUiState(status = status, enableVpn = enableVpn).rowSubtitleRes
 
-internal fun resolveAlwaysOnVpnBadge(
-    status: AlwaysOnVpnStatus,
-    enableVpn: Boolean = true,
-): AlwaysOnBadgeUi = resolveAlwaysOnVpnUiState(status = status, enableVpn = enableVpn).badge
-
 @Composable
 internal fun AlwaysOnVpnBottomSheet(
     status: AlwaysOnVpnStatus,
