@@ -535,18 +535,29 @@
     <string name="settings_always_on_vpn_subtitle_off">已关闭 · 可在 Android VPN 设置中开启</string>
     <string name="settings_always_on_vpn_subtitle_inactive">启动 VPN 后查看实时状态</string>
     <string name="settings_always_on_vpn_subtitle_unsupported">在 Android 系统 VPN 设置中配置</string>
+    <string name="settings_always_on_vpn_subtitle_vpn_off">未生效（VPN 模式已关闭）</string>
     <string name="settings_always_on_vpn_sheet_desc">让 EasyTier 在设备重启后自动保持连接，并可选择阻止不经过 VPN 的网络流量。</string>
     <string name="settings_always_on_vpn_lockdown_label">阻止无 VPN 的连接</string>
     <string name="settings_always_on_vpn_status_active">已开启</string>
     <string name="settings_always_on_vpn_status_off">已关闭</string>
     <string name="settings_always_on_vpn_status_vpn_stopped">VPN 未运行</string>
+    <string name="settings_always_on_vpn_status_vpn_off">VPN 模式已关闭</string>
     <string name="settings_always_on_vpn_status_lockdown">已开启 · 锁死</string>
     <string name="settings_always_on_vpn_fallback_inactive">连接 EasyTier VPN 后即可读取系统实时状态，或直接前往系统 VPN 设置确认。</string>
     <string name="settings_always_on_vpn_fallback_unsupported">Android 9 及更低版本不向应用公开「始终开启 VPN」实时状态，您仍可在系统 VPN 设置中手动配置。</string>
+    <string name="settings_always_on_vpn_fallback_vpn_off">当前为仅引擎模式，Android「始终开启 VPN」仅在开启 VPN 模式后生效。如需检查或关闭此前在系统中配置过的选项，仍可打开系统 VPN 设置。</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_title">请勿开启「阻止无 VPN 的连接」</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_active_title">检测到断网冲突风险</string>
+    <string name="settings_always_on_vpn_lockdown_warning_auto_tunnel">当前已开启「自动隧道」。若同时开启系统的「阻止无 VPN 的连接」，当自动隧道按规则停止 VPN 时，整机网络将被系统阻断。</string>
+    <string name="settings_always_on_vpn_lockdown_warning_idle_sleep">当前已开启「息屏无流量休眠」。若同时开启系统的「阻止无 VPN 的连接」，当休眠停止 VPN 隧道时，整机网络将被系统阻断。</string>
+    <string name="settings_always_on_vpn_lockdown_warning_both">当前已开启「自动隧道」与「息屏无流量休眠」。若同时开启系统的「阻止无 VPN 的连接」，任一功能停止 VPN 隧道时都会导致整机断网。</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_auto_tunnel">系统已开启「阻止无 VPN 的连接」，且「自动隧道」处于开启状态。一旦自动隧道停止 VPN，设备将完全断网。请关闭系统的「阻止无 VPN 的连接」或停用自动隧道。</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_idle_sleep">系统已开启「阻止无 VPN 的连接」，且「息屏无流量休眠」处于开启状态。一旦休眠停止 VPN，设备将完全断网。请关闭系统的「阻止无 VPN 的连接」或停用息屏无流量休眠。</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_both">系统已开启「阻止无 VPN 的连接」，且「自动隧道」与「息屏无流量休眠」均处于开启状态。任一功能停止 VPN 时设备都将完全断网。请关闭系统的「阻止无 VPN 的连接」或停用上述自动化功能。</string>
     <string name="settings_always_on_vpn_steps_title">如何在 Android 中配置</string>
     <string name="settings_always_on_vpn_step_1">点击下方的「打开 VPN 设置」</string>
     <string name="settings_always_on_vpn_step_2">点击 EasyTier 右侧的齿轮设置图标</string>
-    <string name="settings_always_on_vpn_step_3">开启「始终开启的 VPN」，按需开启「阻止无 VPN 的连接」</string>
+    <string name="settings_always_on_vpn_step_3">开启「始终开启的 VPN」；仅在未使用自动隧道或息屏无流量休眠时，再按需开启「阻止无 VPN 的连接」</string>
     <string name="settings_always_on_vpn_open_settings">打开 VPN 设置</string>
     <string name="settings_split_tunnel">分应用代理</string>
     <string name="settings_split_tunnel_summary_off">关闭</string>
@@ -648,6 +659,7 @@
     <string name="settings_permissions_always_on_desc">设备重启后自动保持 VPN 隧道连接，并可按需阻止非 VPN 流量</string>
     <string name="settings_permissions_always_on_desc_active">系统已为 EasyTier 启用始终开启 VPN，重启后自动重连</string>
     <string name="settings_permissions_always_on_desc_lockdown">已同时启用始终开启 VPN 与阻止无 VPN 连接（断网保护）</string>
+    <string name="settings_permissions_always_on_desc_vpn_off">VPN 模式已关闭，Android 始终开启 VPN 仅在启用 VPN 模式后生效</string>
     <string name="settings_permissions_always_on_action">配置指引</string>
     <string name="settings_permissions_status_checking">检查中</string>
     <string name="settings_permissions_status_granted">已开启</string>
@@ -1009,6 +1021,11 @@
     <string name="biometric_reveal_secret_subtitle">验证身份以显示明文密钥</string>
     <string name="biometric_export_title">解锁配置导出</string>
     <string name="biometric_export_subtitle">验证身份以查看或导出明文密钥</string>
+    <string name="biometric_auth_error_temporary_lockout">尝试次数过多，生物识别已暂时锁定，请稍后重试或使用设备锁屏密码</string>
+    <string name="biometric_auth_error_permanent_lockout">生物识别已锁定，请先使用设备锁屏密码解锁后再试</string>
+    <string name="biometric_auth_error_unavailable">当前无法使用生物识别或设备锁屏验证，请检查系统安全设置</string>
+    <string name="biometric_auth_error_generic">身份验证失败，请重试</string>
+    <string name="biometric_auth_error_generic_with_detail">身份验证失败：%1$s</string>
 
     <!-- VPN 前台服务通知 -->
     <string name="vpn_channel_name">EasyTier VPN</string>
@@ -1410,14 +1427,14 @@
     <string name="backup_err_passphrase_mismatch">两次输入的密码不一致</string>
     <string name="backup_saved_snackbar">已保存备份文件</string>
     <string name="backup_err_save_failed">保存备份失败：%1$s</string>
-    <string name="backup_restore_intro">选择之前导出的 .etbackup 备份文件。应用会先完成解密与校验，再停止活跃服务并原子替换本地配置。</string>
+    <string name="backup_restore_intro">选择之前导出的 .etbackup 备份文件。应用会先完成解密与校验；确认恢复后将永久替换全部本地网络与可迁移设置（而非合并）。</string>
     <string name="backup_action_choose_file">选择备份文件（.etbackup）</string>
     <string name="backup_action_change_file">更换文件</string>
     <string name="backup_selected_file_label">已选文件：%1$s</string>
     <string name="backup_action_unlock_preview">解锁并预览</string>
     <string name="backup_preview_title">备份内容预览</string>
     <plurals name="backup_preview_networks">
-        <item quantity="other">%1$d 个网络（%2$d 个已启用，恢复时自动生成新设备标识）</item>
+        <item quantity="other">%1$d 个网络（%2$d 个已启用，恢复时自动生成新实例 ID）</item>
     </plurals>
     <plurals name="backup_preview_dns_servers_part">
         <item quantity="other">%1$d 个上游</item>
@@ -1426,8 +1443,14 @@
         <item quantity="other">%1$d 条</item>
     </plurals>
     <string name="backup_preview_dns_hosts">DNS（%1$s）、自定义 Hosts（%2$s）与偏好设置</string>
+    <string name="backup_restore_overwrite_warning_title">将替换全部本地数据</string>
+    <string name="backup_restore_overwrite_warning_body">恢复备份会永久替换此设备上已保存的全部网络与可迁移设置，而不会与现有数据合并。</string>
+    <string name="backup_restore_compare_networks">网络：%1$d 个本地 → %2$d 个备份</string>
+    <string name="backup_restore_compare_trusted_wifi">受信任 Wi-Fi：%1$d 个本地 → %2$d 个备份</string>
+    <string name="backup_restore_compare_split_tunnel">分应用代理：%1$d 个本地 → %2$d 个备份</string>
+    <string name="backup_restore_legacy_mappings_notice">此备份包含旧版本或无法匹配的自动隧道网络映射，受影响的规则将重置为「全部已启用网络」。</string>
     <string name="backup_restore_stop_service_notice">恢复前将自动停止当前运行中的 VPN 与自动隧道服务。</string>
-    <string name="backup_action_confirm_restore">确认恢复备份</string>
+    <string name="backup_action_confirm_restore">覆盖并恢复</string>
     <string name="backup_restore_success_title">备份恢复完成</string>
     <plurals name="backup_restore_success_networks_part">
         <item quantity="other">%1$d 个网络</item>

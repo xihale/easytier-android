@@ -91,6 +91,7 @@ import com.easytier.android.core.vpn.AutoTunnelTileService
 import com.easytier.android.core.vpn.NetworkTransport
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.core.vpn.WifiSsidHelper
+import com.easytier.android.core.vpn.hasEffectiveAutoTunnelTarget
 import com.easytier.android.core.vpn.isExclusionWifiRule
 import com.easytier.android.core.vpn.isTrustedWifiSsid
 import com.easytier.android.core.vpn.matchesTrustedWifiRule
@@ -108,6 +109,8 @@ import com.easytier.android.ui.components.appSwitchColors
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
+import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -382,7 +385,12 @@ internal fun AutoTunnelSettingsScreen(
     AutoTunnelSettingsContent(
         settings = settings,
         savedNetworks = savedNetworks,
-        enabledNetworkCount = enabledNetworkCount ?: 1,
+        hasTargetNetwork =
+            if (enabledNetworkCount == null) {
+                true
+            } else {
+                hasEffectiveAutoTunnelTarget(settings, savedNetworks)
+            },
         permissionState = permissionState,
         currentWifiSsid = effectiveCurrentWifiSsid,
         networkState = effectiveNetworkState,
@@ -598,7 +606,7 @@ internal fun AutoTunnelSettingsContent(
             hasValidatedInternet = currentWifiSsid != null,
             locationPermissionGranted = permissionState.isReady,
         ),
-    enabledNetworkCount: Int = 1,
+    hasTargetNetwork: Boolean = hasEffectiveAutoTunnelTarget(settings, savedNetworks),
     pendingMapSsid: String? = null,
     onConsumePendingMapSsid: () -> Unit = {},
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
@@ -691,7 +699,7 @@ internal fun AutoTunnelSettingsContent(
     val readiness =
         resolveAutoTunnelReadiness(
             settings = settings,
-            enabledNetworkCount = enabledNetworkCount,
+            hasTargetNetwork = hasTargetNetwork,
             permissionState = permissionState,
         )
     val masterSubtitle =
@@ -1430,8 +1438,9 @@ private fun WifiMappingDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
     ) {
+        GlobalSecureWindowEffect()
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1577,8 +1586,9 @@ private fun TransportTargetPickerDialog(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
     ) {
+        GlobalSecureWindowEffect()
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -2163,8 +2173,9 @@ private fun AddTrustedWifiDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
     ) {
+        GlobalSecureWindowEffect()
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,

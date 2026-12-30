@@ -24,6 +24,7 @@ import com.easytier.android.ui.screens.security.AppLockGateScreen
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.LocalSecretAuthenticator
+import com.easytier.android.util.SecretAuthFailure
 import com.easytier.android.util.SecretAuthenticator
 import com.easytier.android.util.SecureWindowController
 import com.easytier.android.util.SecureWindowEffect
@@ -89,7 +90,7 @@ class SecuritySettingsScreenTest {
         val fakeAuth =
             SecretAuthenticator { _, _, _, onAuthenticated, onCancelledOrFailed ->
                 authCalls++
-                if (shouldSucceed) onAuthenticated() else onCancelledOrFailed()
+                if (shouldSucceed) onAuthenticated() else onCancelledOrFailed(SecretAuthFailure.UserCancelled)
             }
 
         composeRule.setContent {
@@ -114,11 +115,14 @@ class SecuritySettingsScreenTest {
         val appLockTitle = composeRule.activity.getString(R.string.security_app_lock_title)
         val appLockSwitch = hasText(appLockTitle) and isToggleable()
 
-        // Cancelled authentication must NOT enable app lock
+        // Cancelled authentication must NOT enable app lock and must stay silent
         composeRule.onNode(appLockSwitch).performClick()
         composeRule.waitForIdle()
         assertEquals(1, authCalls)
         assertFalse(enabledState)
+        composeRule
+            .onNodeWithText(composeRule.activity.getString(R.string.biometric_auth_error_generic))
+            .assertDoesNotExist()
 
         // Successful authentication enables app lock
         shouldSucceed = true
@@ -227,7 +231,7 @@ class SecuritySettingsScreenTest {
         val fakeAuth =
             SecretAuthenticator { _, _, _, onAuthenticated, onCancelledOrFailed ->
                 promptCalls++
-                if (shouldSucceed) onAuthenticated() else onCancelledOrFailed()
+                if (shouldSucceed) onAuthenticated() else onCancelledOrFailed(SecretAuthFailure.UserCancelled)
             }
 
         composeRule.setContent {
@@ -239,13 +243,16 @@ class SecuritySettingsScreenTest {
         }
         composeRule.waitForIdle()
 
-        // Initial auto-prompt cancelled -> stays locked, Unlock button visible
+        // Initial auto-prompt cancelled -> stays locked, Unlock button visible, no error banner
         assertEquals(1, promptCalls)
         assertFalse(unlocked)
         composeRule
             .onNodeWithText(composeRule.activity.getString(R.string.app_lock_gate_title))
             .assertIsDisplayed()
             .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+        composeRule
+            .onNodeWithText(composeRule.activity.getString(R.string.biometric_auth_error_temporary_lockout))
+            .assertDoesNotExist()
 
         // Tapping Unlock succeeds
         shouldSucceed = true
@@ -255,6 +262,105 @@ class SecuritySettingsScreenTest {
         composeRule.waitForIdle()
 
         assertEquals(2, promptCalls)
+        assertTrue(unlocked)
+    }
+
+    @Test
+    fun `SecuritySettingsScreen shows snackbar on lockout and opens settings on AuthenticatorUnavailable`() {
+        var enabledState = false
+        var settingsOpened = false
+        var nextFailure: SecretAuthFailure = SecretAuthFailure.TemporaryLockout
+        val fakeAuth =
+            SecretAuthenticator { _, _, _, _, onCancelledOrFailed ->
+                onCancelledOrFailed(nextFailure)
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalSecretAuthenticator provides fakeAuth) {
+                    SecuritySettingsContent(
+                        appLockEnabled = enabledState,
+                        appLockTimeoutSec = AppLockTimeout.DEFAULT_SEC,
+                        lockQuickControls = false,
+                        screenProtectionEnabled = false,
+                        onAppLockEnabledChange = { enabledState = it },
+                        onAppLockTimeoutSecChange = {},
+                        onLockQuickControlsChange = {},
+                        onScreenProtectionEnabledChange = {},
+                        onBack = {},
+                        isDeviceSecureProvider = { true },
+                        openSecuritySettings = {
+                            settingsOpened = true
+                            true
+                        },
+                    )
+                }
+            }
+        }
+
+        val appLockSwitch =
+            hasText(composeRule.activity.getString(R.string.security_app_lock_title)) and isToggleable()
+
+        composeRule.onNode(appLockSwitch).performClick()
+        composeRule.waitForIdle()
+        assertFalse(enabledState)
+        composeRule
+            .onNodeWithText(composeRule.activity.getString(R.string.biometric_auth_error_temporary_lockout))
+            .assertIsDisplayed()
+
+        nextFailure = SecretAuthFailure.AuthenticatorUnavailable
+        composeRule.onNode(appLockSwitch).performClick()
+        composeRule.waitForIdle()
+        composeRule
+            .onNodeWithText(composeRule.activity.getString(R.string.biometric_auth_error_unavailable))
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(composeRule.activity.getString(R.string.security_device_lock_required_action))
+            .performClick()
+        composeRule.waitForIdle()
+        assertTrue(settingsOpened)
+    }
+
+    @Test
+    fun `AppLockGateScreen shows recovery banner on lockout and clears it on retry`() {
+        var unlocked = false
+        var nextFailure: SecretAuthFailure? = SecretAuthFailure.TemporaryLockout
+        var pendingOnAuthenticated: (() -> Unit)? = null
+        val fakeAuth =
+            SecretAuthenticator { _, _, _, onAuthenticated, onCancelledOrFailed ->
+                val failure = nextFailure
+                if (failure != null) {
+                    onCancelledOrFailed(failure)
+                } else {
+                    pendingOnAuthenticated = onAuthenticated
+                }
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalSecretAuthenticator provides fakeAuth) {
+                    AppLockGateScreen(onUnlockSuccess = { unlocked = true })
+                }
+            }
+        }
+        composeRule.waitForIdle()
+
+        val lockoutMsg = composeRule.activity.getString(R.string.biometric_auth_error_temporary_lockout)
+        composeRule.onNodeWithText(lockoutMsg).assertIsDisplayed()
+        assertFalse(unlocked)
+
+        // Retrying clears the banner immediately while prompt is in flight
+        nextFailure = null
+        composeRule
+            .onNodeWithText(composeRule.activity.getString(R.string.app_lock_gate_unlock_button))
+            .performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText(lockoutMsg).assertDoesNotExist()
+
+        composeRule.runOnIdle {
+            pendingOnAuthenticated?.invoke()
+        }
+        composeRule.waitForIdle()
         assertTrue(unlocked)
     }
 }

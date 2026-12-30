@@ -154,11 +154,14 @@ import com.easytier.android.ui.theme.SurfaceContainerLowDark
 import com.easytier.android.ui.theme.SurfaceVariantDark
 import com.easytier.android.ui.theme.Tertiary
 import com.easytier.android.util.Format
+import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
 import com.easytier.android.util.SensitiveClipboard
 import com.easytier.android.util.hasCameraHardware
 import com.easytier.android.util.launchOpenDocumentSafely
+import com.easytier.android.util.toUserMessage
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -681,7 +684,13 @@ fun TomlIoScreen(
                 exportUnlocked = true
                 action()
             },
-            onCancelledOrFailed = {},
+            onCancelledOrFailed = { failure ->
+                val message = failure.toUserMessage(resources)
+                if (message != null) {
+                    haptics.reject()
+                    toast(message)
+                }
+            },
         )
     }
 
@@ -3328,7 +3337,7 @@ private fun DuplicateNetworkImportDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
         modifier =
             Modifier
                 .padding(horizontal = 24.dp)
@@ -3338,6 +3347,7 @@ private fun DuplicateNetworkImportDialog(
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 0.dp,
         title = {
+            GlobalSecureWindowEffect()
             Text(
                 text = stringResource(R.string.toml_duplicate_dialog_title),
                 style = MaterialTheme.typography.titleLarge,

@@ -5,11 +5,14 @@ import android.view.WindowManager
 import androidx.activity.compose.LocalActivity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -117,19 +120,47 @@ internal fun SecureWindowEffect(
 }
 
 /**
+ * 应用级全局防截屏保护状态（`screenProtectionEnabled || isLocked`）。
+ * 由 [com.easytier.android.MainActivity] 提供，供所有弹窗与底部弹窗同步继承 `FLAG_SECURE`。
+ */
+internal val LocalGlobalSecureWindowEnabled = compositionLocalOf { false }
+
+/**
+ * 为 [DialogProperties] 合并全局防截屏策略：当全局防截屏保护或应用锁生效时强制启用 [SecureFlagPolicy.SecureOn]。
+ */
+@Composable
+internal fun DialogProperties.withGlobalSecurePolicy(globalSecure: Boolean = LocalGlobalSecureWindowEnabled.current): DialogProperties =
+    if (globalSecure && securePolicy != SecureFlagPolicy.SecureOn) {
+        DialogProperties(
+            dismissOnBackPress = dismissOnBackPress,
+            dismissOnClickOutside = dismissOnClickOutside,
+            securePolicy = SecureFlagPolicy.SecureOn,
+            usePlatformDefaultWidth = usePlatformDefaultWidth,
+            decorFitsSystemWindows = decorFitsSystemWindows,
+        )
+    } else {
+        this
+    }
+
+/**
  * 应用级全局防截屏（`FLAG_SECURE`）副作用，用于「防截屏保护」开关及应用锁锁定态。
  *
  * 与单页敏感界面的 [SecureWindowEffect] 不同：
  * - 不在 `ON_STOP` 释放标志，以确保系统最近任务（Recents）缩略图保持遮蔽；
+ * - 在 Dialog / ModalBottomSheet 内组合时作用于当前 [DialogWindowProvider] 窗口，否则作用于宿主 Activity 窗口；
  * - 使用独立引用计数 token，与局部敏感页互不干扰。
  */
 @Composable
 internal fun GlobalSecureWindowEffect(
-    enabled: Boolean,
+    enabled: Boolean = LocalGlobalSecureWindowEnabled.current,
     token: Any = remember { Any() },
 ) {
+    val view = LocalView.current
     val activity = LocalActivity.current
-    val window = activity?.window
+    val window =
+        remember(view, activity) {
+            (view.parent as? DialogWindowProvider)?.window ?: activity?.window
+        }
 
     DisposableEffect(window, enabled, token) {
         if (window != null) {

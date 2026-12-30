@@ -29,7 +29,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.easytier.android.R
+import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -68,7 +71,11 @@ fun OssLicensesDialog(onDismiss: () -> Unit) {
     if (entry == null) {
         AlertDialog(
             onDismissRequest = onDismiss,
-            title = { Text(stringResource(R.string.lic_title)) },
+            properties = DialogProperties().withGlobalSecurePolicy(),
+            title = {
+                GlobalSecureWindowEffect()
+                Text(stringResource(R.string.lic_title))
+            },
             text = {
                 Column {
                     OSS_LICENSES.forEach { e ->
@@ -144,7 +151,9 @@ internal fun LicenseTextDialog(
         }
     AlertDialog(
         onDismissRequest = onBack,
+        properties = DialogProperties().withGlobalSecurePolicy(),
         title = {
+            GlobalSecureWindowEffect()
             Column {
                 Text(stringResource(entry.nameRes))
                 Text(
