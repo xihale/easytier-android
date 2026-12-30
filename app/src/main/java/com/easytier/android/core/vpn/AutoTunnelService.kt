@@ -874,6 +874,10 @@ class AutoTunnelService : Service() {
         private val liveNetworkStateFlow = MutableStateFlow<AutoTunnelNetworkState?>(null)
         internal val liveNetworkState: StateFlow<AutoTunnelNetworkState?> = liveNetworkStateFlow.asStateFlow()
 
+        internal fun resetStartGateForTesting() {
+            startGate.clearPendingStart()
+        }
+
         internal fun publishLiveNetworkState(snapshot: AutoTunnelNetworkState?) {
             synchronized(liveStateLock) {
                 liveNetworkStateFlow.value = snapshot

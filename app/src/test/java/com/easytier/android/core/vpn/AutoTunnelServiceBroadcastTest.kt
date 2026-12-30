@@ -1,17 +1,25 @@
 package com.easytier.android.core.vpn
 
 import android.Manifest
-import android.app.Application
 import android.app.Notification
 import android.content.Intent
 import android.location.LocationManager
 import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.EasyTierApp
 import com.easytier.android.R
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.Robolectric
@@ -22,8 +30,75 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], qualifiers = "en")
 class AutoTunnelServiceBroadcastTest {
-    private val app: Application
-        get() = ApplicationProvider.getApplicationContext()
+    private lateinit var app: EasyTierApp
+
+    private val enabledNetwork =
+        SavedNetwork(
+            id = "auto-tunnel-broadcast-net",
+            enabled = true,
+            config = NetworkConfig(networkName = "broadcast-net"),
+        )
+
+    private suspend fun clearAllNetworks() {
+        val netRepo = app.container.networksRepository
+        val existing = netRepo.networks.first()
+        for (net in existing) {
+            netRepo.delete(net.id)
+        }
+        withTimeout(5_000) {
+            netRepo.networks.first { it.isEmpty() }
+        }
+    }
+
+    @Before
+    fun setUp() =
+        runBlocking {
+            app = ApplicationProvider.getApplicationContext()
+            AutoTunnelService.resetStartGateForTesting()
+            val repo = app.container.settingsRepository
+            withTimeout(5_000) {
+                repo.settings.first()
+            }
+            repo.setAutoTunnelEnabled(true)
+            repo.setAutoTunnelOnUntrustedWifi(true)
+            repo.setAutoTunnelOnMobileData(true)
+            repo.setAutoTunnelOnEthernet(false)
+            withTimeout(5_000) {
+                repo.settings.first {
+                    it.autoTunnelEnabled &&
+                        it.autoTunnelOnUntrustedWifi &&
+                        it.autoTunnelOnMobileData &&
+                        !it.autoTunnelOnEthernet
+                }
+            }
+            clearAllNetworks()
+            app.container.networksRepository.save(enabledNetwork)
+            withTimeout(5_000) {
+                app.container.networksRepository.networks
+                    .first { list -> list.any { it.enabled } }
+            }
+            Unit
+        }
+
+    @After
+    fun tearDown() =
+        runBlocking {
+            clearAllNetworks()
+            val repo = app.container.settingsRepository
+            repo.setAutoTunnelEnabled(false)
+            repo.setAutoTunnelOnUntrustedWifi(true)
+            repo.setAutoTunnelOnMobileData(true)
+            repo.setAutoTunnelOnEthernet(false)
+            withTimeout(5_000) {
+                repo.settings.first {
+                    !it.autoTunnelEnabled &&
+                        it.autoTunnelOnUntrustedWifi &&
+                        it.autoTunnelOnMobileData &&
+                        !it.autoTunnelOnEthernet
+                }
+            }
+            AutoTunnelService.resetStartGateForTesting()
+        }
 
     private fun setLocationEnabled(enabled: Boolean) {
         val lm = app.getSystemService(LocationManager::class.java)
@@ -113,7 +188,7 @@ class AutoTunnelServiceBroadcastTest {
 
     @Test
     fun `onDestroy resets liveNetworkState to null`() {
-        val controller = Robolectric.buildService(AutoTunnelService::class.java).create().startCommand(0, 1)
+        val controller = Robolectric.buildService(AutoTunnelService::class.java).create()
         try {
             val snapshot =
                 AutoTunnelNetworkState(
@@ -125,6 +200,7 @@ class AutoTunnelServiceBroadcastTest {
                 )
             AutoTunnelService.publishLiveNetworkState(snapshot)
             assertEquals(snapshot, AutoTunnelService.liveNetworkState.value)
+            controller.startCommand(0, 1)
         } finally {
             controller.destroy()
         }
@@ -229,5 +305,50 @@ class AutoTunnelServiceBroadcastTest {
         shadowOf(app.mainLooper).idle()
 
         assertNull(shadowService.lastForegroundNotification)
+    }
+
+    @Test
+    fun `foreground notification resolves to no network after settingsJob observes zero enabled networks`() =
+        runBlocking {
+            shadowOf(app).grantPermissions(
+                Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_BACKGROUND_LOCATION,
+            )
+            setLocationEnabled(true)
+            clearAllNetworks()
+
+            val controller = Robolectric.buildService(AutoTunnelService::class.java).create().startCommand(0, 1)
+            val service = controller.get()
+            val shadowService = shadowOf(service)
+            val expectedText = app.getString(R.string.auto_tunnel_notification_no_network)
+
+            try {
+                awaitCondition {
+                    shadowOf(app.mainLooper).idle()
+                    shadowService.lastForegroundNotification
+                        ?.extras
+                        ?.getCharSequence(Notification.EXTRA_TEXT)
+                        ?.toString() == expectedText
+                }
+                val actualText =
+                    shadowService.lastForegroundNotification
+                        ?.extras
+                        ?.getCharSequence(Notification.EXTRA_TEXT)
+                        ?.toString()
+                assertEquals(expectedText, actualText)
+            } finally {
+                controller.destroy()
+            }
+        }
+
+    private suspend fun awaitCondition(
+        timeoutMs: Long = 5_000L,
+        condition: () -> Boolean,
+    ) {
+        withTimeout(timeoutMs) {
+            while (!condition()) {
+                delay(15)
+            }
+        }
     }
 }
