@@ -143,7 +143,8 @@ class EasyTierEngine internal constructor(
     internal val pollWakeSignal = Channel<Unit>(Channel.CONFLATED)
 
     @Volatile
-    private var isForeground: Boolean = false
+    internal var isForeground: Boolean = false
+        private set
 
     @Volatile
     private var isLiveTelemetryRoute: Boolean = false
