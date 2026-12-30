@@ -17,8 +17,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -264,9 +262,9 @@ fun ListItemEditDialog(
     onConfirm: (String) -> Unit,
     duplicateError: String? = null,
     normalizeKey: (String) -> String = { it.trim() },
-    shape: Shape = AlertDialogDefaults.shape,
-    containerColor: Color = AlertDialogDefaults.containerColor,
-    tonalElevation: Dp = AlertDialogDefaults.TonalElevation,
+    shape: Shape = MaterialTheme.shapes.large,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerLowest,
+    tonalElevation: Dp = 0.dp,
     titleStyle: TextStyle? = null,
     fieldSpacing: Dp = 10.dp,
     textFieldShape: Shape = OutlinedTextFieldDefaults.shape,
@@ -332,7 +330,7 @@ fun ListItemEditDialog(
             baseTextStyle
         }
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         properties = properties.withGlobalSecurePolicy(),
         shape = shape,

@@ -13,7 +13,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -69,7 +68,7 @@ fun OssLicensesDialog(onDismiss: () -> Unit) {
     var viewing by remember { mutableStateOf<OssLicense?>(null) }
     val entry = viewing
     if (entry == null) {
-        AlertDialog(
+        AppAlertDialog(
             onDismissRequest = onDismiss,
             properties = DialogProperties().withGlobalSecurePolicy(),
             title = {
@@ -149,7 +148,7 @@ internal fun LicenseTextDialog(
                     dispatcher = ioDispatcher,
                 )
         }
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onBack,
         properties = DialogProperties().withGlobalSecurePolicy(),
         title = {

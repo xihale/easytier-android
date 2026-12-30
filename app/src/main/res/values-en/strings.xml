@@ -53,6 +53,9 @@
     <string name="common_search">Search</string>
     <string name="common_clear">Clear</string>
     <string name="common_undo">Undo</string>
+    <string name="time_picker_title">Select time</string>
+    <string name="time_picker_switch_to_input">Switch to text input</string>
+    <string name="time_picker_switch_to_clock">Switch to clock</string>
     <string name="common_logo_cd">EasyTier logo</string>
     <string name="list_add_title">Add %1$s</string>
     <string name="list_edit_title">Edit %1$s</string>
@@ -709,7 +712,9 @@
     <string name="settings_sleep_schedule_on_subtitle">%1$s – %2$s</string>
     <string name="settings_sleep_schedule_off_subtitle">All day</string>
     <string name="settings_sleep_schedule_start">Start</string>
+    <string name="settings_sleep_schedule_start_title">Select start time</string>
     <string name="settings_sleep_schedule_end">End</string>
+    <string name="settings_sleep_schedule_end_title">Select end time</string>
     <string name="settings_sleep_schedule_same_time_error">Start and end times must be different. Turn off "Limit to window" for all-day sleep.</string>
     <string name="settings_sleep_schedule_invalid_notice">Start and end times are the same, so scheduled sleep is currently inactive. Choose different times or turn off "Limit to window" for all-day sleep.</string>
     <string name="settings_keep_awake_charging">Keep awake while charging</string>
