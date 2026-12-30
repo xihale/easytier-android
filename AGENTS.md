@@ -7,7 +7,7 @@
 
 ## Code Style & Local Setup
 
-- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, localization verification, `patches/` filename/prefix checks, workflow action-pin checks, `fetch-jni` tests, commit-message script tests, release-tag script tests, JNI tag immutability script tests, code-change detection script tests, Gradle cache script tests, patch-verification script tests, and optional local `shellcheck`/`actionlint` linting when installed, and `.githooks/commit-msg` for Conventional Commits validation).
+- Enable the repository Git hooks once per clone: `git config core.hooksPath .githooks` (activates `.githooks/pre-commit` for Spotless, localization verification, `patches/` filename/prefix checks, workflow action-pin checks, workflow job-timeout checks, `fetch-jni` tests, commit-message script tests, release-tag script tests, JNI tag immutability script tests, code-change detection script tests, Gradle cache script tests, patch-verification script tests, and optional local `shellcheck`/`actionlint` linting when installed, and `.githooks/commit-msg` for Conventional Commits validation).
 - Format Kotlin and Gradle Kotlin DSL files: `./gradlew spotlessApply`
 
 ## CI Verification
@@ -16,6 +16,7 @@
   - `fetch-jni` action tests: `bash .github/actions/fetch-jni/test_fetch_jni.sh`
   - Commit-message check regression tests: `bash .github/scripts/test_check_commit_messages.sh`
   - Action-pin check regression tests: `bash .github/scripts/test_check_action_pins.sh`
+  - Workflow timeout check regression tests: `bash .github/scripts/test_check_workflow_timeouts.sh`
   - Release-tag check regression tests: `bash .github/scripts/test_check_release_tag.sh`
   - JNI tag immutability check regression tests: `bash .github/scripts/test_check_jni_tag_immutable.sh`
   - Code-change detection regression tests: `bash .github/scripts/test_detect_code_changes.sh`
@@ -24,6 +25,7 @@
   - Patch verification regression tests: `bash .github/scripts/test_verify_patches.sh`
   - JNI lockfile PR script regression tests: `bash .github/scripts/test_update_jni_lockfile_pr.sh`
   - Workflow action SHA pin verification: `bash .github/scripts/check_action_pins.sh`
+  - Workflow job timeout verification: `bash .github/scripts/check_workflow_timeouts.sh`
   - Shell script static analysis: `shellcheck .githooks/* .github/actions/fetch-jni/test_fetch_jni.sh .github/scripts/*.sh`
   - GitHub Actions workflow static analysis: `actionlint`
   - Commit-message range check: `EVENT_NAME=pull_request PR_BASE_SHA=origin/main PR_HEAD_SHA=HEAD bash .github/scripts/check_commit_messages.sh`
@@ -36,7 +38,7 @@
   - Release R8 and vital lint verification: `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease`
 - Note: `.github/workflows/ci.yml` runs on every `pull_request` and `push` targeting `main` (without top-level `paths-ignore`) so the required `build` status check on `main` always reports on docs-only pull requests as well as code changes:
   - `changes` runs `.github/scripts/detect_code_changes.sh` and outputs `code_changed=false` only when every changed path matches `**/*.md`, `docs/**`, or top-level `LICENSE*` (defaulting fail-safe to `code_changed=true` when a base commit is missing, zero, unreachable, or non-ancestor).
-  - `checks` always runs the lightweight shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`, `test_check_release_tag.sh`, `test_check_jni_tag_immutable.sh`, `test_detect_code_changes.sh`, `test_should_write_gradle_cache.sh`, `test_prune_gradle_caches.sh`, `test_verify_patches.sh`, `test_update_jni_lockfile_pr.sh`), workflow action SHA pin check (`check_action_pins.sh`), `shellcheck` on `.github/` and `.githooks/` shell scripts, `actionlint` on `.github/workflows/`, and commit-message range check (`check_commit_messages.sh`), and conditionally runs `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, and `./gradlew :app:verifyLocalization` only when `code_changed == 'true'`.
+  - `checks` always runs the lightweight shell script tests (`test_fetch_jni.sh`, `test_check_commit_messages.sh`, `test_check_action_pins.sh`, `test_check_workflow_timeouts.sh`, `test_check_release_tag.sh`, `test_check_jni_tag_immutable.sh`, `test_detect_code_changes.sh`, `test_should_write_gradle_cache.sh`, `test_prune_gradle_caches.sh`, `test_verify_patches.sh`, `test_update_jni_lockfile_pr.sh`), workflow action SHA pin check (`check_action_pins.sh`), workflow job timeout check (`check_workflow_timeouts.sh`), `shellcheck` on `.github/` and `.githooks/` shell scripts, `actionlint` on `.github/workflows/`, and commit-message range check (`check_commit_messages.sh`), and conditionally runs `./gradlew spotlessCheck`, `./gradlew :app:verifyAppVersion`, and `./gradlew :app:verifyLocalization` only when `code_changed == 'true'`.
   - `unit-tests` runs `./gradlew :app:testDebugUnitTest` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML test reports as `unit-test-reports`.
   - `lint-debug` runs `./gradlew :app:lintDebug` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML lint reports as `lint-debug-reports`.
   - `release-check` runs `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML lint reports as `lint-release-reports`.

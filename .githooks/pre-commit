@@ -88,6 +88,55 @@ if [ -n "$staged_action_pin_files" ]; then
     fi
 fi
 
+staged_workflow_timeout_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '^\.github/(workflows/[^/]+\.(yml|yaml)|scripts/(test_)?check_workflow_timeouts\.sh)$' || true)"
+
+if [ -n "$staged_workflow_timeout_files" ]; then
+    staged_workflow_timeout_scripts="$(git diff --cached --name-only --diff-filter=ACMR -- .github/scripts/check_workflow_timeouts.sh .github/scripts/test_check_workflow_timeouts.sh || true)"
+    if [ -n "$staged_workflow_timeout_scripts" ]; then
+        echo "Running test_check_workflow_timeouts.sh for staged workflow-timeout script changes..."
+        if ! bash .github/scripts/test_check_workflow_timeouts.sh; then
+            echo "" >&2
+            echo "Commit rejected: workflow-timeout checker regression tests failed." >&2
+            echo "Fix the failing checks in .github/scripts/, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+    fi
+
+    unstaged_workflow_timeout_files="$(git status --porcelain -- .github/workflows/ | awk 'substr($0, 2, 1) != " " { print }' || true)"
+    if [ -n "$unstaged_workflow_timeout_files" ]; then
+        echo "Warning: unstaged or untracked changes detected under .github/workflows/:" >&2
+        printf '%s\n' "$unstaged_workflow_timeout_files" >&2
+        echo "Validating staged workflow YAML files from the Git index..." >&2
+        staged_workflow_dir="$(mktemp -d)"
+        trap 'rm -rf "$staged_workflow_dir"' EXIT HUP INT TERM
+        git -c core.quotepath=false ls-files --cached -- .github/workflows | while IFS= read -r workflow_path; do
+            case "$workflow_path" in
+                .github/workflows/*/*) continue ;;
+                .github/workflows/*.yml|.github/workflows/*.yaml) ;;
+                *) continue ;;
+            esac
+            mkdir -p "$staged_workflow_dir/$(dirname "$workflow_path")"
+            git show ":$workflow_path" > "$staged_workflow_dir/$workflow_path"
+        done
+        if ! bash .github/scripts/check_workflow_timeouts.sh "$staged_workflow_dir"; then
+            echo "" >&2
+            echo "Commit rejected: staged workflow job timeout violations detected." >&2
+            echo "Declare a positive integer timeout-minutes on every runner job, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+        rm -rf "$staged_workflow_dir"
+        trap - EXIT HUP INT TERM
+    else
+        echo "Running check_workflow_timeouts.sh for staged workflow changes..."
+        if ! bash .github/scripts/check_workflow_timeouts.sh; then
+            echo "" >&2
+            echo "Commit rejected: workflow job timeout violations detected." >&2
+            echo "Declare a positive integer timeout-minutes on every runner job, re-stage your changes, and commit again." >&2
+            exit 1
+        fi
+    fi
+fi
+
 staged_fetch_jni_files="$(git diff --cached --name-only --diff-filter=ACMRD -- .github/actions/fetch-jni/ .github/scripts/compute-patches-sha256.sh || true)"
 
 if [ -n "$staged_fetch_jni_files" ]; then
