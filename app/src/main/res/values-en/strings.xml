@@ -1237,7 +1237,9 @@
     <string name="auto_tunnel_status_no_internet">No internet access</string>
     <string name="auto_tunnel_status_unvalidated">Network connection not validated</string>
     <string name="auto_tunnel_status_badge_trusted">Trusted</string>
+    <string name="auto_tunnel_status_badge_mapped">Mapped</string>
     <string name="auto_tunnel_status_badge_untrusted">Untrusted</string>
+    <string name="auto_tunnel_status_mapped_target">Routes to %1$s</string>
     <string name="auto_tunnel_status_action_add_trusted">Add to trusted</string>
     <string name="auto_tunnel_status_action_copy_ssid">Copy SSID</string>
     <string name="auto_tunnel_status_action_setup">Set up</string>
@@ -1296,6 +1298,11 @@
     <string name="auto_tunnel_mapping_dialog_target_label">Target network</string>
     <string name="auto_tunnel_mapping_dialog_no_networks">No saved networks yet. Add a network on the home screen first.</string>
     <string name="auto_tunnel_mapping_dialog_trusted_conflict">This Wi-Fi is in Trusted Wi-Fi and will be moved to mappings when saved.</string>
+    <string name="auto_tunnel_mapping_dialog_wildcard_override">Matches trusted wildcard rule \"%1$s\". This explicit mapping will take precedence.</string>
+    <string name="auto_tunnel_trust_mapped_dialog_title">Trust this Wi-Fi instead?</string>
+    <string name="auto_tunnel_trust_mapped_dialog_message">\"%1$s\" is currently mapped to \"%2$s\". Adding it to Trusted Wi-Fi will remove that mapping and keep the VPN off on this network.</string>
+    <string name="auto_tunnel_trust_mapped_dialog_message_missing">\"%1$s\" currently has a saved Wi-Fi mapping. Adding it to Trusted Wi-Fi will remove that mapping and keep the VPN off on this network.</string>
+    <string name="auto_tunnel_trust_mapped_dialog_confirm">Trust &amp; remove mapping</string>
     <string name="auto_tunnel_snackbar_mapping_saved">Mapped \"%1$s\" to \"%2$s\"</string>
     <string name="auto_tunnel_snackbar_mapping_saved_moved">Moved \"%1$s\" from trusted Wi-Fi and mapped to \"%2$s\"</string>
     <string name="auto_tunnel_snackbar_no_saved_networks">Add at least one saved network first</string>

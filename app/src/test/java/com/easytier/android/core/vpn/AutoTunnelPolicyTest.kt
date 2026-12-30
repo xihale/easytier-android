@@ -699,14 +699,14 @@ class AutoTunnelPolicyTest {
     }
 
     @Test
-    fun `wifi precedence follows captive portal, no internet, location, trusted, mapped ssid, then untrusted default`() {
+    fun `wifi precedence follows captive portal, no internet, location, mapped ssid, trusted, then untrusted default`() {
         val config =
             enabledConfig.copy(
-                trustedWifiSsids = setOf("Home_Fiber_5G"),
+                trustedWifiSsids = setOf("Home_Fiber_5G", "Studio_WiFi"),
                 untrustedWifiNetworkId = "net-default-wifi",
                 wifiSsidNetworkMappings =
                     mapOf(
-                        "Home_Fiber_5G" to "net-should-not-win",
+                        "Home_Fiber_5G" to "net-mapped-override",
                         "Office_5G" to "net-office",
                     ),
             )
@@ -770,7 +770,26 @@ class AutoTunnelPolicyTest {
             ),
         )
 
-        // 4. Trusted Wi-Fi wins over mapped SSID if both ever exist defensively.
+        // 4. Explicit mapped SSID wins over trusted Wi-Fi rule.
+        assertEquals(
+            AutoTunnelDecision.StartVpn(targetNetworkId = "net-mapped-override"),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Home_Fiber_5G\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = true,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+
+        // 5. Unmapped trusted Wi-Fi still stops running VPN with configured delay.
         assertEquals(
             AutoTunnelDecision.StopVpn(delaySeconds = 5),
             evaluateAutoTunnelDecision(
@@ -778,7 +797,7 @@ class AutoTunnelPolicyTest {
                 network =
                     AutoTunnelNetworkState(
                         transport = NetworkTransport.WIFI,
-                        wifiSsid = "\"Home_Fiber_5G\"",
+                        wifiSsid = "\"Studio_WiFi\"",
                         hasInternet = true,
                         hasValidatedInternet = true,
                         locationPermissionGranted = true,
@@ -911,6 +930,94 @@ class AutoTunnelPolicyTest {
                 manualOverrideActive = false,
                 activeTargetNetworkId = "net-mobile",
             ),
+        )
+    }
+
+    @Test
+    fun `explicit ssid mapping takes precedence over matching wildcard trusted rule`() {
+        val config =
+            enabledConfig.copy(
+                trustedWifiSsids = setOf("Office-*"),
+                useWildcards = true,
+                wifiSsidNetworkMappings = mapOf("Office-Guest" to "net-work-vpn"),
+            )
+
+        // Mapped SSID matching wildcard trusted rule starts VPN with its mapped target.
+        assertEquals(
+            AutoTunnelDecision.StartVpn(targetNetworkId = "net-work-vpn"),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Office-Guest\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = false,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+
+        // Running VPN on another target switches to the mapped target instead of stopping.
+        assertEquals(
+            AutoTunnelDecision.StartVpn(targetNetworkId = "net-work-vpn"),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Office-Guest\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = true,
+                isSleeping = false,
+                manualOverrideActive = false,
+                activeTargetNetworkId = "net-other",
+            ),
+        )
+
+        // Other SSIDs matching the wildcard trusted rule without a mapping still stop VPN.
+        assertEquals(
+            AutoTunnelDecision.StopVpn(delaySeconds = 5),
+            evaluateAutoTunnelDecision(
+                config = config,
+                network =
+                    AutoTunnelNetworkState(
+                        transport = NetworkTransport.WIFI,
+                        wifiSsid = "\"Office-Corp\"",
+                        hasInternet = true,
+                        hasValidatedInternet = true,
+                        locationPermissionGranted = true,
+                    ),
+                vpnRunning = true,
+                isSleeping = false,
+                manualOverrideActive = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `matchingTrustedWifiRule returns exact rule, wildcard rule, or null when excluded or unmatched`() {
+        val rules = setOf("Office-*", "Home-5G", "!Office-Lab")
+
+        // Wildcards disabled -> exact match only.
+        assertEquals("Home-5G", matchingTrustedWifiRule("Home-5G", rules, useWildcards = false))
+        assertNull(matchingTrustedWifiRule("Office-Guest", rules, useWildcards = false))
+
+        // Wildcards enabled -> wildcard positive match returned, excluded returns null.
+        assertEquals("Office-*", matchingTrustedWifiRule("Office-Guest", rules, useWildcards = true))
+        assertNull(matchingTrustedWifiRule("Office-Lab", rules, useWildcards = true))
+        assertNull(matchingTrustedWifiRule("Cafe-Free", rules, useWildcards = true))
+
+        // Exact rule takes precedence over wildcard rule when both exist in set.
+        assertEquals(
+            "Office-Guest",
+            matchingTrustedWifiRule("Office-Guest", setOf("Office-*", "Office-Guest"), useWildcards = true),
         )
     }
 }
