@@ -103,6 +103,7 @@ import com.easytier.android.ui.components.SearchableTopBar
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.SensitiveClipboard
+import com.easytier.android.util.launchCreateDocumentSafely
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -523,22 +524,20 @@ internal fun DiagnosticLogsScreen(
                         severityFilter = uiState.severityFilter,
                         searchActive = uiState.searchQuery.isNotBlank(),
                     )
-                try {
-                    saveFileLauncher.launch(request.defaultFileName)
-                } catch (e: CancellationException) {
-                    vm.clearPendingSaveRequest()
-                    throw e
-                } catch (err: Exception) {
-                    vm.clearPendingSaveRequest()
-                    scope.launch {
-                        snackbar.showSnackbar(
-                            resources.getString(
-                                R.string.logs_save_failed,
-                                err.message ?: err.javaClass.simpleName,
-                            ),
-                        )
-                    }
-                }
+                launchCreateDocumentSafely(
+                    context = context,
+                    launcher = saveFileLauncher,
+                    mimeType = "text/plain",
+                    suggestedFileName = request.defaultFileName,
+                    onUnavailable = {
+                        vm.clearPendingSaveRequest()
+                        scope.launch {
+                            snackbar.showSnackbar(
+                                resources.getString(R.string.logs_save_picker_unavailable_hint),
+                            )
+                        }
+                    },
+                )
             }
         },
         onCopyAll = {

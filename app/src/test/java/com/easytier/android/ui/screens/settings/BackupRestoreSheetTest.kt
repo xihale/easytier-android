@@ -834,6 +834,54 @@ class BackupRestoreSheetTest {
         }
 
     @Test
+    fun `backup create and restore show localized fallback hints when no SAF picker exists`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val lifecycleOwner = LocalLifecycleOwner.current
+                BackupRestoreSheet(
+                    currentSummary = testSummary(hasNetworkSecrets = false),
+                    serviceActive = false,
+                    hostLifecycleOwner = lifecycleOwner,
+                    onCreateBackupBytes = { Result.success(byteArrayOf(1, 2, 3)) },
+                    onInspectBackupUri = { Result.failure(IllegalStateException("unused")) },
+                    onPrepareRestore = { _, _ -> Result.failure(IllegalStateException("unused")) },
+                    onCommitRestore = { Result.failure(IllegalStateException("unused")) },
+                    onBackupSaved = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Disable encryption and trigger backup save when no CreateDocument handler is registered
+        composeRule.onNode(isToggleable()).performSemanticsAction(SemanticsActions.OnClick)
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_action_save_unencrypted))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_save_picker_unavailable_hint))
+            .assertIsDisplayed()
+
+        // Switching to Restore tab works because isBusy was reset to false
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_tab_restore))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_action_choose_file))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_open_picker_unavailable_hint))
+            .assertIsDisplayed()
+    }
+
+    @Test
     fun `BackupRestoreSheet renders grammatical singular English summary and accessible controls`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val singularSummary =

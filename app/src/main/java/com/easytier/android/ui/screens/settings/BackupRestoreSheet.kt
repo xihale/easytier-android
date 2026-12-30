@@ -86,6 +86,8 @@ import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
+import com.easytier.android.util.launchCreateDocumentSafely
+import com.easytier.android.util.launchOpenDocumentSafely
 import com.easytier.android.util.toUserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -337,7 +339,21 @@ internal fun BackupRestoreSheet(
                                     buildResult
                                         .onSuccess { bytes ->
                                             pendingBackupBytes = bytes
-                                            saveDocumentLauncher.launch(BackupArchiveCodec.suggestedBackupFileName())
+                                            launchCreateDocumentSafely(
+                                                context = context,
+                                                launcher = saveDocumentLauncher,
+                                                mimeType = "application/octet-stream",
+                                                suggestedFileName = BackupArchiveCodec.suggestedBackupFileName(),
+                                                onUnavailable = {
+                                                    pendingBackupBytes = null
+                                                    isBusy = false
+                                                    haptics.reject()
+                                                    createError =
+                                                        resources.getString(
+                                                            R.string.backup_save_picker_unavailable_hint,
+                                                        )
+                                                },
+                                            )
                                         }.onFailure { err ->
                                             isBusy = false
                                             haptics.reject()
@@ -392,7 +408,17 @@ internal fun BackupRestoreSheet(
                         errorMessage = restoreError,
                         isBusy = isBusy,
                         onChooseFile = {
-                            openDocumentLauncher.launch(arrayOf("*/*"))
+                            restoreError = null
+                            launchOpenDocumentSafely(
+                                context = context,
+                                launcher = openDocumentLauncher,
+                                mimeTypes = arrayOf("*/*"),
+                                onUnavailable = {
+                                    haptics.reject()
+                                    restoreError =
+                                        resources.getString(R.string.backup_open_picker_unavailable_hint)
+                                },
+                            )
                         },
                         onPassphraseChange = {
                             restorePassphrase = it
