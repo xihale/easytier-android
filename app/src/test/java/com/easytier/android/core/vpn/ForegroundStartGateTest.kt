@@ -15,8 +15,10 @@ class ForegroundStartGateTest {
 
         gate.startForegroundService { startCalls++ }
         assertEquals(1, startCalls)
+        assertTrue(gate.hasPendingStart())
 
         gate.markStartForegroundCalled()
+        assertFalse(gate.hasPendingStart())
         assertFalse(gate.consumePendingStop())
 
         gate.stopOrDefer { stopCalls++ }
