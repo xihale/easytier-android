@@ -60,6 +60,8 @@ import com.easytier.android.data.network.RemoteTomlUrlValidationResult
 import com.easytier.android.data.network.validateRemoteTomlUrl
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
+import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
@@ -203,8 +205,9 @@ internal fun UrlImportDialog(
 
     Dialog(
         onDismissRequest = ::cancelAndDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
     ) {
+        GlobalSecureWindowEffect()
         Surface(
             modifier =
                 Modifier

@@ -33,7 +33,10 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.easytier.android.R
+import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.withGlobalSecurePolicy
 
 /** 确认对话框。 */
 @Composable
@@ -51,7 +54,11 @@ fun ConfirmDialog(
     val dismiss = dismissText ?: stringResource(R.string.common_cancel)
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        properties = DialogProperties().withGlobalSecurePolicy(),
+        title = {
+            GlobalSecureWindowEffect()
+            Text(title)
+        },
         text = { Text(text) },
         confirmButton = {
             TextButton(onClick = onConfirm) {
@@ -108,7 +115,11 @@ fun TextInputDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
+        properties = DialogProperties().withGlobalSecurePolicy(),
+        title = {
+            GlobalSecureWindowEffect()
+            Text(title)
+        },
         text = {
             OutlinedTextField(
                 value = fieldValue,
@@ -162,10 +173,14 @@ fun RadioChoiceDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties().withGlobalSecurePolicy(),
         shape = MaterialTheme.shapes.large,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 0.dp,
-        title = { Text(title) },
+        title = {
+            GlobalSecureWindowEffect()
+            Text(title)
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 options.forEach { (value, labelRes) ->

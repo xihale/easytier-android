@@ -94,6 +94,8 @@ import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.CustomHosts
 import com.easytier.android.util.DnsServers
+import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -1136,11 +1138,12 @@ internal fun BatchHostsEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = properties,
+        properties = properties.withGlobalSecurePolicy(),
         shape = RoundedCornerShape(16.dp),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 0.dp,
         title = {
+            GlobalSecureWindowEffect()
             Text(
                 text = stringResource(R.string.hosts_batch_edit),
                 style =

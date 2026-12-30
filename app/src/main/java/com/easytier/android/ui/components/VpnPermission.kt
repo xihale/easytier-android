@@ -65,8 +65,10 @@ import com.easytier.android.R
 import com.easytier.android.data.store.SettingsRepository
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
+import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.isTelevisionDevice
 import com.easytier.android.util.runIgnoringExceptions
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -174,8 +176,9 @@ fun VpnPermissionRecoveryDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(dismissOnBackPress = true),
+        properties = DialogProperties(dismissOnBackPress = true).withGlobalSecurePolicy(),
     ) {
+        GlobalSecureWindowEffect()
         Surface(
             modifier =
                 Modifier
