@@ -42,6 +42,30 @@
   - `release-check` runs `./gradlew :app:minifyReleaseWithR8 :app:lintVitalRelease` when `code_changed == 'true'` (without `.github/actions/fetch-jni`) and always uploads HTML/XML lint reports as `lint-release-reports`.
   - `debug-apk` runs when `code_changed == 'true'`, fetches the pinned JNI library via `.github/actions/fetch-jni` with `allow-patch-drift: 'true'` (logging a `::warning::` annotation with both lockfile and current `patches_sha256` digests whenever `patches/` drifts while still verifying pinned tags, SHA-256 checksums, and exported JNI symbols), runs `./gradlew :app:assembleDebug`, and uploads `easytier-android-debug`.
   - `build` is the final aggregator job (and required status check on `main`): it always requires `changes` and `checks` to equal `success`, requires all four Gradle jobs to equal `success` when `code_changed == 'true'`, and accepts `skipped` or `success` for those four jobs only when `code_changed == 'false'`.
+- Main branch ruleset (`.github/rulesets/main-branch-protection.json`):
+  - Defines the versioned GitHub Repository Ruleset for `~DEFAULT_BRANCH` (`main`) in `xihale/easytier-android`: requires pull requests before merging, blocks branch deletion and non-fast-forward force pushes, requires the GitHub Actions `build` status check (`integration_id: 15368`), and keeps `bypass_actors: []` so repository administrators cannot accidentally merge red or pending pull requests.
+  - Do not require individual conditional jobs (`unit-tests`, `lint-debug`, `release-check`, `debug-apk`) directly because they are skipped on docs-only pull requests; keep `.github/workflows/ci.yml` without top-level `paths-ignore` so `build` always reports.
+  - Rollout sequencing: coordinate initial activation with the `AutoTunnelServiceBroadcastTest` flakiness fix so the required `build` check does not block valid pull requests.
+  - Create the ruleset via GitHub REST API (or update an existing ruleset by replacing `POST` with `PUT` and appending `/<RULESET_ID>`):
+    ```bash
+    gh api --method POST \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      repos/xihale/easytier-android/rulesets \
+      --input .github/rulesets/main-branch-protection.json
+    ```
+    ```bash
+    gh api --method PUT \
+      -H "Accept: application/vnd.github+json" \
+      -H "X-GitHub-Api-Version: 2022-11-28" \
+      "repos/xihale/easytier-android/rulesets/${RULESET_ID}" \
+      --input .github/rulesets/main-branch-protection.json
+    ```
+  - Read-only verification (list active rulesets and inspect the full rule configuration to compare against `.github/rulesets/main-branch-protection.json`):
+    ```bash
+    gh api repos/xihale/easytier-android/rulesets
+    gh api "repos/xihale/easytier-android/rulesets/${RULESET_ID}"
+    ```
 - Upstream patch validation (when modifying `patches/`):
   - Every `patches/*.patch` file must use a unique four-digit numeric prefix matching `^[0-9]{4}-.*\.patch$` (e.g. `0001-description.patch`); duplicate prefixes or non-matching filenames fail validation.
   - Run a fast local filename and prefix check without an upstream checkout (also run automatically by `.githooks/pre-commit` whenever changes under `patches/` are staged):
