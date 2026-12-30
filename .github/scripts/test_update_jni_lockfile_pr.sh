@@ -6,6 +6,9 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 UPDATE_SCRIPT="$SCRIPT_DIR/update_jni_lockfile_pr.sh"
 COMMIT_MSG_HOOK="$REPO_ROOT/.githooks/commit-msg"
 
+# Isolate tests from runner environment when executed inside GitHub Actions CI.
+unset GITHUB_ACTIONS GH_TOKEN GITHUB_STEP_SUMMARY
+
 TMP_ROOT="$(mktemp -d)"
 cleanup() {
   rm -rf "$TMP_ROOT"
@@ -35,8 +38,20 @@ case "$subcmd" in
     fi
     exit 0
     ;;
-  create|edit)
+  create)
     printf '%s\n' "$subcmd $*" >> "$FAKE_GH_CALL_LOG"
+    if [ "${FAKE_GH_CREATE_EXIT:-0}" -ne 0 ]; then
+      echo "pull request create failed: GraphQL: GitHub Actions is not permitted to create or approve pull requests (createPullRequest)" >&2
+      exit "${FAKE_GH_CREATE_EXIT}"
+    fi
+    exit 0
+    ;;
+  edit)
+    printf '%s\n' "$subcmd $*" >> "$FAKE_GH_CALL_LOG"
+    if [ "${FAKE_GH_EDIT_EXIT:-0}" -ne 0 ]; then
+      echo "pull request edit failed: simulated API error" >&2
+      exit "${FAKE_GH_EDIT_EXIT}"
+    fi
     exit 0
     ;;
   *)
@@ -272,7 +287,6 @@ CALL_LOG6="$CASE6/gh_calls.log"
 PINNED_SHA="164e2db6aecd13117d840821d5b889b51cb7c463"
 mkdir -p "$CASE6/work/patches"
 printf '%s\n' "$PINNED_SHA" > "$CASE6/work/patches/UPSTREAM_REF"
-
 (
   cd "$CASE6/work"
   PATH="$FAKE_BIN:$PATH" \
@@ -290,6 +304,90 @@ if grep -q "patches/UPSTREAM_REF" "$CALL_LOG6"; then
 fi
 echo "PASS [matching_upstream_ref]: omitted override warning when UPSTREAM_FULL_SHA matched patches/UPSTREAM_REF"
 
+# Case 8: Deletes newly pushed remote branch when gh pr create fails and logs diagnostics
+CASE8="$TMP_ROOT/case_create_failure_cleanup"
+setup_repo "$CASE8"
+CALL_LOG8="$CASE8/gh_calls.log"
+SUMMARY8="$CASE8/step_summary.md"
+: > "$CALL_LOG8"
+: > "$SUMMARY8"
+
+set +e
+(
+  cd "$CASE8/work"
+  PATH="$FAKE_BIN:$PATH" \
+    GENERATED_LOCKFILE="$NEW_LOCK" \
+    JNI_TAG="$NEW_TAG" \
+    GITHUB_STEP_SUMMARY="$SUMMARY8" \
+    FAKE_GH_CREATE_EXIT="1" \
+    FAKE_GH_CALL_LOG="$CALL_LOG8" \
+    bash "$UPDATE_SCRIPT" >"$CASE8/out.log" 2>&1
+)
+EXIT_CODE=$?
+set -e
+
+if [ "$EXIT_CODE" -eq 0 ]; then
+  echo "FAIL [create_failure_cleanup]: expected non-zero exit when gh pr create fails" >&2
+  cat "$CASE8/out.log" >&2
+  exit 1
+fi
+if git -C "$CASE8/remote.git" show-ref --verify --quiet "refs/heads/${EXPECTED_BRANCH}"; then
+  echo "FAIL [create_failure_cleanup]: expected orphaned remote branch '${EXPECTED_BRANCH}' to be deleted" >&2
+  cat "$CASE8/out.log" >&2
+  exit 1
+fi
+if ! grep -q "Deleted orphaned remote branch \`${EXPECTED_BRANCH}\`" "$SUMMARY8"; then
+  echo "FAIL [create_failure_cleanup]: expected branch cleanup note in GITHUB_STEP_SUMMARY" >&2
+  cat "$SUMMARY8" >&2
+  exit 1
+fi
+if ! grep -q "GraphQL: GitHub Actions is not permitted to create or approve pull requests" "$SUMMARY8"; then
+  echo "FAIL [create_failure_cleanup]: expected gh error details in GITHUB_STEP_SUMMARY" >&2
+  cat "$SUMMARY8" >&2
+  exit 1
+fi
+echo "PASS [create_failure_cleanup]: deleted orphaned remote branch and recorded summary on gh pr create failure"
+
+# Case 9: Preserves existing open PR remote branch when gh pr edit fails
+CASE9="$TMP_ROOT/case_edit_failure_preserves_branch"
+setup_repo "$CASE9"
+CALL_LOG9="$CASE9/gh_calls.log"
+SUMMARY9="$CASE9/step_summary.md"
+: > "$CALL_LOG9"
+: > "$SUMMARY9"
+
+set +e
+(
+  cd "$CASE9/work"
+  PATH="$FAKE_BIN:$PATH" \
+    GENERATED_LOCKFILE="$NEW_LOCK" \
+    JNI_TAG="$NEW_TAG" \
+    GITHUB_STEP_SUMMARY="$SUMMARY9" \
+    FAKE_GH_EXISTING_PR="330" \
+    FAKE_GH_EDIT_EXIT="1" \
+    FAKE_GH_CALL_LOG="$CALL_LOG9" \
+    bash "$UPDATE_SCRIPT" >"$CASE9/out.log" 2>&1
+)
+EXIT_CODE=$?
+set -e
+
+if [ "$EXIT_CODE" -eq 0 ]; then
+  echo "FAIL [edit_failure_preserves_branch]: expected non-zero exit when gh pr edit fails" >&2
+  cat "$CASE9/out.log" >&2
+  exit 1
+fi
+if ! git -C "$CASE9/remote.git" show-ref --verify --quiet "refs/heads/${EXPECTED_BRANCH}"; then
+  echo "FAIL [edit_failure_preserves_branch]: expected existing PR branch '${EXPECTED_BRANCH}' to remain intact" >&2
+  cat "$CASE9/out.log" >&2
+  exit 1
+fi
+if ! grep -q "kept intact for existing open PR #330" "$SUMMARY9"; then
+  echo "FAIL [edit_failure_preserves_branch]: expected preserved branch note in GITHUB_STEP_SUMMARY" >&2
+  cat "$SUMMARY9" >&2
+  exit 1
+fi
+echo "PASS [edit_failure_preserves_branch]: preserved existing PR branch on gh pr edit failure"
+
 # Case 7: Overridden UPSTREAM_FULL_SHA appends warning to PR body and still commits only jni-lock.json
 CASE7="$TMP_ROOT/case_overridden_upstream_ref"
 setup_repo "$CASE7"
@@ -298,7 +396,6 @@ CALL_LOG7="$CASE7/gh_calls.log"
 OVERRIDDEN_SHA="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 mkdir -p "$CASE7/work/patches"
 printf '%s\n' "$PINNED_SHA" > "$CASE7/work/patches/UPSTREAM_REF"
-
 (
   cd "$CASE7/work"
   PATH="$FAKE_BIN:$PATH" \
@@ -321,5 +418,42 @@ if [ "$COMMITTED_FILES7" != ".github/actions/fetch-jni/jni-lock.json" ]; then
   exit 1
 fi
 echo "PASS [overridden_upstream_ref]: appended override warning to PR body while scoping commit to jni-lock.json"
+
+# Case 10: Fails fast in GitHub Actions when GH_TOKEN is missing before pushing any branch
+CASE10="$TMP_ROOT/case_missing_token_actions"
+setup_repo "$CASE10"
+CALL_LOG10="$CASE10/gh_calls.log"
+: > "$CALL_LOG10"
+
+set +e
+(
+  cd "$CASE10/work"
+  PATH="$FAKE_BIN:$PATH" \
+    GITHUB_ACTIONS="true" \
+    GH_TOKEN="" \
+    GENERATED_LOCKFILE="$NEW_LOCK" \
+    JNI_TAG="$NEW_TAG" \
+    FAKE_GH_CALL_LOG="$CALL_LOG10" \
+    bash "$UPDATE_SCRIPT" >"$CASE10/out.log" 2>&1
+)
+EXIT_CODE=$?
+set -e
+
+if [ "$EXIT_CODE" -eq 0 ] || [ -s "$CALL_LOG10" ]; then
+  echo "FAIL [missing_token_actions]: expected non-zero exit and zero gh calls when GH_TOKEN is empty in Actions" >&2
+  cat "$CASE10/out.log" >&2
+  exit 1
+fi
+if git -C "$CASE10/remote.git" show-ref --verify --quiet "refs/heads/${EXPECTED_BRANCH}"; then
+  echo "FAIL [missing_token_actions]: expected no branch push when GH_TOKEN is missing in Actions" >&2
+  cat "$CASE10/out.log" >&2
+  exit 1
+fi
+if ! grep -q "JNI_LOCKFILE_APP_CLIENT_ID" "$CASE10/out.log"; then
+  echo "FAIL [missing_token_actions]: expected actionable error mentioning secret names" >&2
+  cat "$CASE10/out.log" >&2
+  exit 1
+fi
+echo "PASS [missing_token_actions]: failed fast before pushing when GH_TOKEN is missing in GitHub Actions"
 
 echo "ALL update_jni_lockfile_pr VERIFICATION CHECKS PASSED"
