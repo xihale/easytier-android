@@ -119,6 +119,7 @@ import com.easytier.android.core.vpn.QuickSettingsTileService
 import com.easytier.android.core.vpn.WifiLocationPermissionState
 import com.easytier.android.core.vpn.WifiSsidHelper
 import com.easytier.android.core.vpn.formatMinutesOfDay
+import com.easytier.android.core.vpn.hasEffectiveAutoTunnelTarget
 import com.easytier.android.core.vpn.resolveAutoTunnelReadiness
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
@@ -1214,7 +1215,12 @@ internal fun SettingsScreen(
     val autoTunnelReadiness =
         resolveAutoTunnelReadiness(
             settings = s,
-            enabledNetworkCount = enabledNetworkCount ?: 1,
+            hasTargetNetwork =
+                if (enabledNetworkCount == null) {
+                    true
+                } else {
+                    hasEffectiveAutoTunnelTarget(s, networks)
+                },
             permissionState = wifiReadinessState,
         )
     val autoTunnelSubtitle =

@@ -1,5 +1,7 @@
 package com.easytier.android.core.vpn
 
+import com.easytier.android.data.model.NetworkConfig
+import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -7,6 +9,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class AutoTunnelReadinessTest {
+    private fun savedNetwork(
+        id: String,
+        enabled: Boolean = false,
+    ): SavedNetwork =
+        SavedNetwork(
+            id = id,
+            enabled = enabled,
+            config = NetworkConfig(networkName = id),
+        )
+
     @Test
     fun `disabled auto tunnel returns OFF by default and surfaces blockers when requested`() {
         val disabledWithAllTriggers =
@@ -27,7 +39,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.OFF,
             resolveAutoTunnelReadiness(
                 settings = disabledWithAllTriggers,
-                enabledNetworkCount = 0,
+                hasTargetNetwork = false,
                 permissionState = WifiLocationPermissionState.GRANTED,
             ),
         )
@@ -35,7 +47,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.OFF,
             resolveAutoTunnelReadiness(
                 settings = disabledNoTriggers,
-                enabledNetworkCount = 1,
+                hasTargetNetwork = true,
                 permissionState = WifiLocationPermissionState.GRANTED,
             ),
         )
@@ -45,7 +57,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.NO_ENABLED_NETWORK,
             resolveAutoTunnelReadiness(
                 settings = disabledWithAllTriggers,
-                enabledNetworkCount = 0,
+                hasTargetNetwork = false,
                 permissionState = WifiLocationPermissionState.GRANTED,
                 reportBlockersWhenOff = true,
             ),
@@ -54,7 +66,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.NO_TRIGGERS_ENABLED,
             resolveAutoTunnelReadiness(
                 settings = disabledNoTriggers,
-                enabledNetworkCount = 1,
+                hasTargetNetwork = true,
                 permissionState = WifiLocationPermissionState.GRANTED,
                 reportBlockersWhenOff = true,
             ),
@@ -63,7 +75,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.OFF,
             resolveAutoTunnelReadiness(
                 settings = disabledWithAllTriggers,
-                enabledNetworkCount = 1,
+                hasTargetNetwork = true,
                 permissionState = WifiLocationPermissionState.DENIED,
                 reportBlockersWhenOff = true,
             ),
@@ -91,7 +103,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.NO_ENABLED_NETWORK,
             resolveAutoTunnelReadiness(
                 settings = noTriggersSettings,
-                enabledNetworkCount = 0,
+                hasTargetNetwork = false,
                 permissionState = WifiLocationPermissionState.GRANTED,
             ),
         )
@@ -99,7 +111,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.NO_ENABLED_NETWORK,
             resolveAutoTunnelReadiness(
                 settings = enabledSettings,
-                enabledNetworkCount = 0,
+                hasTargetNetwork = false,
                 permissionState = WifiLocationPermissionState.DENIED,
             ),
         )
@@ -109,7 +121,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.NO_TRIGGERS_ENABLED,
             resolveAutoTunnelReadiness(
                 settings = noTriggersSettings,
-                enabledNetworkCount = 2,
+                hasTargetNetwork = true,
                 permissionState = WifiLocationPermissionState.GRANTED,
             ),
         )
@@ -117,7 +129,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.NO_TRIGGERS_ENABLED,
             resolveAutoTunnelReadiness(
                 settings = noTriggersSettings,
-                enabledNetworkCount = 1,
+                hasTargetNetwork = true,
                 permissionState = WifiLocationPermissionState.LOCATION_SERVICES_OFF,
             ),
         )
@@ -138,7 +150,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.LOCATION_SERVICES_OFF,
             resolveAutoTunnelReadiness(
                 settings = ethernetOnly,
-                enabledNetworkCount = 1,
+                hasTargetNetwork = true,
                 permissionState = WifiLocationPermissionState.LOCATION_SERVICES_OFF,
             ),
         )
@@ -146,7 +158,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.FOREGROUND_ONLY,
             resolveAutoTunnelReadiness(
                 settings = ethernetOnly,
-                enabledNetworkCount = 1,
+                hasTargetNetwork = true,
                 permissionState = WifiLocationPermissionState.FOREGROUND_ONLY,
             ),
         )
@@ -154,7 +166,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.DENIED,
             resolveAutoTunnelReadiness(
                 settings = ethernetOnly,
-                enabledNetworkCount = 1,
+                hasTargetNetwork = true,
                 permissionState = WifiLocationPermissionState.DENIED,
             ),
         )
@@ -162,7 +174,7 @@ class AutoTunnelReadinessTest {
             AutoTunnelReadiness.WATCHING,
             resolveAutoTunnelReadiness(
                 settings = ethernetOnly,
-                enabledNetworkCount = 1,
+                hasTargetNetwork = true,
                 permissionState = WifiLocationPermissionState.GRANTED,
             ),
         )
@@ -192,5 +204,170 @@ class AutoTunnelReadinessTest {
         assertTrue(hasAnyAutoTunnelTrigger(base.copy(autoTunnelOnMobileData = true)))
         assertTrue(hasAnyAutoTunnelTrigger(base.copy(autoTunnelOnEthernet = true)))
         assertTrue(hasAnyAutoTunnelTrigger(base.copy(wifiSsidNetworkMappings = mapOf("Office_5G" to "net-office"))))
+    }
+
+    @Test
+    fun `hasEffectiveAutoTunnelTarget accepts enabled network or valid active transport and ssid mappings`() {
+        val disabledNet = savedNetwork("net-1", enabled = false)
+        val enabledNet = savedNetwork("net-enabled", enabled = true)
+        val allOff =
+            AppSettings(
+                autoTunnelEnabled = true,
+                autoTunnelOnUntrustedWifi = false,
+                autoTunnelOnMobileData = false,
+                autoTunnelOnEthernet = false,
+            )
+
+        assertFalse(hasEffectiveAutoTunnelTarget(allOff, emptyList()))
+        assertFalse(hasEffectiveAutoTunnelTarget(allOff, listOf(disabledNet)))
+        assertTrue(hasEffectiveAutoTunnelTarget(allOff, listOf(enabledNet)))
+
+        // Per-transport mappings when enabled.
+        assertTrue(
+            hasEffectiveAutoTunnelTarget(
+                allOff.copy(autoTunnelOnUntrustedWifi = true, autoTunnelUntrustedWifiNetworkId = "net-1"),
+                listOf(disabledNet),
+            ),
+        )
+        assertTrue(
+            hasEffectiveAutoTunnelTarget(
+                allOff.copy(autoTunnelOnMobileData = true, autoTunnelMobileDataNetworkId = " net-1 "),
+                listOf(disabledNet),
+            ),
+        )
+        assertTrue(
+            hasEffectiveAutoTunnelTarget(
+                allOff.copy(autoTunnelOnEthernet = true, autoTunnelEthernetNetworkId = "net-1"),
+                listOf(disabledNet),
+            ),
+        )
+
+        // Per-SSID mapping when all transport switches are off.
+        assertTrue(
+            hasEffectiveAutoTunnelTarget(
+                allOff.copy(wifiSsidNetworkMappings = mapOf("Office_5G" to "net-1")),
+                listOf(disabledNet),
+            ),
+        )
+    }
+
+    @Test
+    fun `hasEffectiveAutoTunnelTarget ignores disabled trigger mappings and stale or blank ids`() {
+        val disabledNet = savedNetwork("net-1", enabled = false)
+        val base =
+            AppSettings(
+                autoTunnelEnabled = true,
+                autoTunnelOnUntrustedWifi = false,
+                autoTunnelOnMobileData = false,
+                autoTunnelOnEthernet = false,
+            )
+
+        // Mapping on a disabled trigger switch must be ignored.
+        assertFalse(
+            hasEffectiveAutoTunnelTarget(
+                base.copy(autoTunnelUntrustedWifiNetworkId = "net-1"),
+                listOf(disabledNet),
+            ),
+        )
+        assertFalse(
+            hasEffectiveAutoTunnelTarget(
+                base.copy(autoTunnelMobileDataNetworkId = "net-1"),
+                listOf(disabledNet),
+            ),
+        )
+        assertFalse(
+            hasEffectiveAutoTunnelTarget(
+                base.copy(autoTunnelEthernetNetworkId = "net-1"),
+                listOf(disabledNet),
+            ),
+        )
+
+        // Stale / deleted target IDs or blank IDs must be ignored.
+        assertFalse(
+            hasEffectiveAutoTunnelTarget(
+                base.copy(autoTunnelOnMobileData = true, autoTunnelMobileDataNetworkId = "deleted-net"),
+                listOf(disabledNet),
+            ),
+        )
+        assertFalse(
+            hasEffectiveAutoTunnelTarget(
+                base.copy(autoTunnelOnMobileData = true, autoTunnelMobileDataNetworkId = "   "),
+                listOf(disabledNet),
+            ),
+        )
+        assertFalse(
+            hasEffectiveAutoTunnelTarget(
+                base.copy(wifiSsidNetworkMappings = mapOf("Office_5G" to "deleted-net")),
+                listOf(disabledNet),
+            ),
+        )
+    }
+
+    @Test
+    fun `resolveAutoTunnelReadiness with savedNetworks evaluates valid mappings and stale deletions`() {
+        val disabledNet = savedNetwork("net-office", enabled = false)
+        val ssidMappedSettings =
+            AppSettings(
+                autoTunnelEnabled = true,
+                autoTunnelOnUntrustedWifi = false,
+                autoTunnelOnMobileData = false,
+                autoTunnelOnEthernet = false,
+                wifiSsidNetworkMappings = mapOf("Office_5G" to "net-office"),
+            )
+
+        assertEquals(
+            AutoTunnelReadiness.WATCHING,
+            resolveAutoTunnelReadiness(
+                settings = ssidMappedSettings,
+                savedNetworks = listOf(disabledNet),
+                permissionState = WifiLocationPermissionState.GRANTED,
+            ),
+        )
+        assertEquals(
+            AutoTunnelReadiness.DENIED,
+            resolveAutoTunnelReadiness(
+                settings = ssidMappedSettings,
+                savedNetworks = listOf(disabledNet),
+                permissionState = WifiLocationPermissionState.DENIED,
+            ),
+        )
+        assertEquals(
+            AutoTunnelReadiness.OFF,
+            resolveAutoTunnelReadiness(
+                settings = ssidMappedSettings.copy(autoTunnelEnabled = false),
+                savedNetworks = listOf(disabledNet),
+                permissionState = WifiLocationPermissionState.GRANTED,
+                reportBlockersWhenOff = true,
+            ),
+        )
+
+        // Deleting the mapped network causes NO_ENABLED_NETWORK.
+        assertEquals(
+            AutoTunnelReadiness.NO_ENABLED_NETWORK,
+            resolveAutoTunnelReadiness(
+                settings = ssidMappedSettings,
+                savedNetworks = emptyList(),
+                permissionState = WifiLocationPermissionState.GRANTED,
+            ),
+        )
+
+        // Mapping on a disabled trigger switch causes NO_ENABLED_NETWORK even when another trigger is on.
+        val disabledEthernetMapping =
+            AppSettings(
+                autoTunnelEnabled = true,
+                autoTunnelOnUntrustedWifi = false,
+                autoTunnelOnMobileData = true,
+                autoTunnelMobileDataNetworkId = null,
+                autoTunnelOnEthernet = false,
+                autoTunnelEthernetNetworkId = "net-office",
+            )
+        assertEquals(
+            AutoTunnelReadiness.NO_ENABLED_NETWORK,
+            resolveAutoTunnelReadiness(
+                settings = disabledEthernetMapping,
+                savedNetworks = listOf(disabledNet),
+                permissionState = WifiLocationPermissionState.GRANTED,
+            ),
+        )
     }
 }

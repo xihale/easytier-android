@@ -293,7 +293,7 @@ internal fun watchingNotificationTextRes(readiness: WifiLocationPermissionState)
     watchingNotificationTextRes(
         resolveAutoTunnelReadiness(
             settings = AppSettings(autoTunnelEnabled = true),
-            enabledNetworkCount = 1,
+            hasTargetNetwork = true,
             permissionState = readiness,
         ),
     )
@@ -356,7 +356,7 @@ class AutoTunnelService : Service() {
     private var latestSettings: AppSettings = AppSettings(autoTunnelEnabled = true)
 
     @Volatile
-    private var latestEnabledNetworkCount: Int? = null
+    private var latestHasEffectiveTarget: Boolean? = null
 
     internal fun currentNotificationGeneration(): Long = notificationGeneration.get()
 
@@ -442,7 +442,7 @@ class AutoTunnelService : Service() {
         val unifiedReadiness =
             resolveAutoTunnelReadiness(
                 settings = effectiveSettings,
-                enabledNetworkCount = latestEnabledNetworkCount ?: 1,
+                hasTargetNetwork = latestHasEffectiveTarget ?: true,
                 permissionState = readiness,
             )
         return getString(watchingNotificationTextRes(unifiedReadiness))
@@ -533,20 +533,18 @@ class AutoTunnelService : Service() {
                 scope.launch {
                     combine(
                         app.container.settingsRepository.settings,
-                        app.container.networksRepository.networks
-                            .map { networks -> networks.count { it.enabled } }
-                            .distinctUntilChanged(),
-                    ) { settings, enabledCount ->
+                        app.container.networksRepository.networks,
+                    ) { settings, networks ->
                         Triple(
                             settings,
                             AutoTunnelConfig.fromAppSettings(settings),
-                            enabledCount,
+                            hasEffectiveAutoTunnelTarget(settings, networks),
                         )
                     }.distinctUntilChanged { old, new ->
                         old.second == new.second && old.third == new.third
-                    }.collect { (settings, config, enabledCount) ->
+                    }.collect { (settings, config, hasTarget) ->
                         latestSettings = settings
-                        latestEnabledNetworkCount = enabledCount
+                        latestHasEffectiveTarget = hasTarget
                         if (!config.enabled) {
                             activeCoordinator.updateConfig(config)
                             stopSelf()
