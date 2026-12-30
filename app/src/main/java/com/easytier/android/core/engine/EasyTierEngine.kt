@@ -523,12 +523,14 @@ class EasyTierEngine internal constructor(
         }
     }
 
-    /** 将指定实例标记为失败并从核心停止（用于连接超时/无网络等控制器侧判定）。 */
+    /** 将指定实例标记为失败并从核心停止（用于连接超时/无网络等控制器侧判定）；可选在 [mutex] 内通过 [shouldProceed] 校验生命周期代际，避免过期失败回调误伤新实例。 */
     suspend fun failInstance(
         networkId: String,
         message: String,
+        shouldProceed: () -> Boolean = { true },
     ) = mutex.withLock {
         withContext(ioDispatcher) {
+            if (!shouldProceed()) return@withContext
             val label = displayLabel(networkId)
             val keep = runningInstances.toMutableSet().apply { remove(networkId) }
             runCatching { syncCoreInstances(keep) }
