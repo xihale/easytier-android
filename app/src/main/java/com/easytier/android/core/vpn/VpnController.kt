@@ -515,6 +515,7 @@ class VpnController internal constructor(
     screenSleepMonitorFactory: ((ScreenSleepSnapshot) -> Unit) -> ScreenSleepMonitorPort,
     dispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val globalNetReloadDebounceMs: Long = GLOBAL_NET_RELOAD_DEBOUNCE_MS,
+    private val connectWatchdogTimeoutMs: Long = CONNECT_WATCHDOG_TIMEOUT_MS,
     private val selfPackageName: String? = null,
     private val startEngineInstance: suspend (SavedNetwork, String, Boolean, Boolean) -> Result<Unit> =
         { net, toml, resetIdleClock, enableFastBootstrap ->
@@ -535,6 +536,10 @@ class VpnController internal constructor(
     private val stopAllEngineInstances: suspend (() -> Boolean) -> Unit = { shouldProceed ->
         engine.stopAll(shouldProceed = shouldProceed)
     },
+    private val failEngineInstance: suspend (String, String, () -> Boolean) -> Unit =
+        { networkId, message, shouldProceed ->
+            engine.failInstance(networkId, message, shouldProceed = shouldProceed)
+        },
     private val restartEngineInstance: suspend (SavedNetwork, String) -> Result<Unit> = { net, toml ->
         engine.restart(net, toml)
     },
@@ -2053,14 +2058,22 @@ class VpnController internal constructor(
                 return Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
             }
             val msg = platform.getString(R.string.error_no_network)
-            startMutex.withLock {
-                if (lifecycleEpoch.get() != startEpoch) {
-                    return Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
-                }
-                displayNames[network.id] = network.config.networkName
-                engine.updateDisplayName(network.id, network.config.networkName)
-                engine.failInstance(network.id, msg)
-                emitServiceError(msg)
+            val opGen =
+                startMutex.withLock {
+                    if (lifecycleEpoch.get() != startEpoch) {
+                        return@withLock null
+                    }
+                    displayNames[network.id] = network.config.networkName
+                    engine.updateDisplayName(network.id, network.config.networkName)
+                    val gen = nextNetworkOpGenerationLocked(network.id)
+                    emitServiceError(msg)
+                    gen
+                } ?: return Result.failure(IllegalStateException(platform.getString(R.string.editor_err_start_failed)))
+            val shouldProceed = {
+                lifecycleEpoch.get() == startEpoch && networkOpGenerations[network.id] == opGen
+            }
+            if (shouldProceed()) {
+                failEngineInstance(network.id, msg, shouldProceed)
             }
             return Result.failure(IllegalStateException(msg))
         }
@@ -2582,6 +2595,14 @@ class VpnController internal constructor(
         return commitResult.startedCount
     }
 
+    private data class WatchdogAbortPlan(
+        val networkId: String,
+        val message: String,
+        val epoch: Long,
+        val opGen: Long,
+        val teardownPlan: ServiceTeardownPlan?,
+    )
+
     private fun scheduleConnectWatchdog(
         networkId: String,
         config: NetworkConfig,
@@ -2591,11 +2612,11 @@ class VpnController internal constructor(
         val watchdogEpoch = lifecycleEpoch.get()
         connectWatchdogJobs[networkId] =
             scope.launch {
-                delay(CONNECT_WATCHDOG_TIMEOUT_MS)
+                delay(connectWatchdogTimeoutMs)
                 if (!_serviceRunning.value || lifecycleEpoch.get() != watchdogEpoch) return@launch
                 if (runningConfigs[networkId] == null) return@launch
                 val snap = connectivityMonitor.querySnapshot()
-                val teardownPlan =
+                val abortPlan =
                     startMutex.withLock {
                         connectWatchdogJobs.remove(networkId)
                         if (!_serviceRunning.value || lifecycleEpoch.get() != watchdogEpoch) return@withLock null
@@ -2616,12 +2637,21 @@ class VpnController internal constructor(
 
                         if (shouldAbortOnWatchdog(autoRecoverMode)) {
                             val message = platform.getString(failureReason.messageRes)
-                            clearInstanceLocked(networkId)
-                            engine.failInstance(networkId, message)
+                            val opGen = clearInstanceLocked(networkId)
                             emitServiceError(message)
-                            if (runningConfigs.isEmpty()) {
-                                return@withLock prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
-                            }
+                            val teardownPlan =
+                                if (runningConfigs.isEmpty()) {
+                                    prepareTeardownServiceResourcesLocked(clearDesiredRunning = true)
+                                } else {
+                                    null
+                                }
+                            return@withLock WatchdogAbortPlan(
+                                networkId = networkId,
+                                message = message,
+                                epoch = watchdogEpoch,
+                                opGen = opGen,
+                                teardownPlan = teardownPlan,
+                            )
                         } else {
                             val network = runningNetworks[networkId] ?: return@withLock null
                             platform.logW(TAG, "实例 ${displayNameFor(networkId)} 建连超时（原因=$failureReason），保持常驻并继续等待恢复")
@@ -2634,7 +2664,21 @@ class VpnController internal constructor(
                         }
                         null
                     }
-                teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+                if (abortPlan != null) {
+                    val shouldProceed =
+                        if (abortPlan.teardownPlan != null) {
+                            { lifecycleEpoch.get() == abortPlan.teardownPlan.epoch }
+                        } else {
+                            {
+                                lifecycleEpoch.get() == abortPlan.epoch &&
+                                    networkOpGenerations[abortPlan.networkId] == abortPlan.opGen
+                            }
+                        }
+                    if (shouldProceed()) {
+                        failEngineInstance(abortPlan.networkId, abortPlan.message, shouldProceed)
+                    }
+                    abortPlan.teardownPlan?.let { executeServiceTeardownUnlocked(it) }
+                }
             }
     }
 

@@ -1526,6 +1526,226 @@ class VpnControllerLifecycleTest {
             }
         }
 
+    @Test
+    fun `offline startNetwork releases startMutex before failEngineInstance so stopService completes immediately`() =
+        runBlocking {
+            val failEntered = CompletableDeferred<Unit>()
+            val allowFailFinish = CompletableDeferred<Unit>()
+            val onlineState = MutableStateFlow(true)
+            val engine = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
+            val netA = sampleNetwork("online-keep")
+            val netB = sampleNetwork("offline-fail")
+            val networksFlow = MutableStateFlow(listOf(netA, netB))
+            val connectivityMonitor = FakeConnectivityMonitor(onlineState = onlineState)
+            val sleepMonitor = FakeScreenSleepMonitor(initialStarted = true)
+            val platform = FakePlatformBridge(stringFormatter = { resId, _ -> "res_$resId" })
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = FakeSettingsSource(state = settingsFlow),
+                    networksSource = FakeNetworksSource(state = networksFlow),
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    startEngineBatch = { entries ->
+                        entries.associate { (net, _) -> net.id to Result.success(Unit) }
+                    },
+                    failEngineInstance = { id, _, _ ->
+                        if (id == netB.id) {
+                            failEntered.complete(Unit)
+                            allowFailFinish.await()
+                        }
+                    },
+                )
+
+            try {
+                assertTrue(controller.startServiceAndAwait(listOf(netA)).isSuccess)
+                onlineState.value = false
+
+                controller.startNetwork(netB)
+                withTimeout(2_000L) { failEntered.await() }
+                awaitStartMutexUnlocked(controller, "startMutex must be released before failEngineInstance() on offline start")
+
+                withTimeout(2_000L) { controller.stopServiceAndAwait() }
+                assertFalse(controller.serviceRunning.value)
+                assertEquals(ServiceLifecycleState.Stopped, controller.lifecycleState.value)
+            } finally {
+                if (!allowFailFinish.isCompleted) allowFailFinish.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `watchdog abort releases startMutex before failEngineInstance so stopNetwork and stopService do not stall`() =
+        runBlocking {
+            val failEntered = CompletableDeferred<Unit>()
+            val allowFailFinish = CompletableDeferred<Unit>()
+            val stoppedIds = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val engine = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
+            val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
+            val netA = sampleNetwork("watchdog-a")
+            val netB = sampleNetwork("watchdog-b")
+            val networksFlow = MutableStateFlow(listOf(netA, netB))
+            val connectivityMonitor = FakeConnectivityMonitor(initialOnline = true)
+            val sleepMonitor = FakeScreenSleepMonitor(initialStarted = true)
+            val platform = FakePlatformBridge(stringFormatter = { resId, _ -> "res_$resId" })
+
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = FakeSettingsSource(state = settingsFlow),
+                    networksSource = FakeNetworksSource(state = networksFlow),
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> connectivityMonitor },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    connectWatchdogTimeoutMs = 50L,
+                    startEngineBatch = { entries -> engine.startBatch(entries) },
+                    stopEngineInstance = { id -> stoppedIds.add(id) },
+                    failEngineInstance = { _, _, _ ->
+                        if (failEntered.complete(Unit)) {
+                            allowFailFinish.await()
+                        }
+                    },
+                )
+
+            try {
+                assertTrue(controller.startServiceAndAwait(listOf(netA, netB)).isSuccess)
+                withTimeout(2_000L) { failEntered.await() }
+                awaitStartMutexUnlocked(controller, "startMutex must be released before failEngineInstance() on watchdog abort")
+
+                controller.stopNetwork(netB)
+                withTimeout(2_000L) {
+                    while (!stoppedIds.contains(netB.id)) {
+                        delay(10L)
+                    }
+                }
+                withTimeout(2_000L) { controller.stopServiceAndAwait() }
+                assertFalse(controller.serviceRunning.value)
+                assertEquals(ServiceLifecycleState.Stopped, controller.lifecycleState.value)
+            } finally {
+                if (!allowFailFinish.isCompleted) allowFailFinish.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
+    fun `stale offline and watchdog failEngineInstance does not overwrite newer running instance`() =
+        runBlocking {
+            // Part 1: Offline startNetwork failure superseded by newer online startNetwork
+            val offlineFailEntered = CompletableDeferred<Unit>()
+            val allowOfflineFail = CompletableDeferred<Unit>()
+            val offlineFailDone = CompletableDeferred<Unit>()
+            val onlineState = MutableStateFlow(true)
+            val engine1 = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
+            val netA = sampleNetwork("keep-a")
+            val netB = sampleNetwork("racy-offline")
+            val controller1 =
+                VpnController(
+                    engine = engine1,
+                    settingsSource = FakeSettingsSource(state = MutableStateFlow(AppSettings(enableVpn = false))),
+                    networksSource = FakeNetworksSource(state = MutableStateFlow(listOf(netA, netB))),
+                    platform = FakePlatformBridge(stringFormatter = { resId, _ -> "res_$resId" }),
+                    connectivityMonitorFactory = { _, _ -> FakeConnectivityMonitor(onlineState = onlineState) },
+                    screenSleepMonitorFactory = { _ -> FakeScreenSleepMonitor(initialStarted = true) },
+                    dispatcher = Dispatchers.IO,
+                    startEngineBatch = { entries -> engine1.startBatch(entries) },
+                    startEngineInstance = { net, toml, resetIdleClock, enableFastBootstrap ->
+                        engine1.start(net, toml, resetIdleClock, enableFastBootstrap)
+                    },
+                    failEngineInstance = { id, msg, shouldProceed ->
+                        if (id == netB.id && offlineFailEntered.complete(Unit)) {
+                            allowOfflineFail.await()
+                            engine1.failInstance(id, msg, shouldProceed = shouldProceed)
+                            offlineFailDone.complete(Unit)
+                        } else {
+                            engine1.failInstance(id, msg, shouldProceed = shouldProceed)
+                        }
+                    },
+                )
+
+            try {
+                assertTrue(controller1.startServiceAndAwait(listOf(netA)).isSuccess)
+                onlineState.value = false
+
+                val offlineJob = async(Dispatchers.IO) { controller1.startNetworkAndAwait(netB) }
+                withTimeout(2_000L) { offlineFailEntered.await() }
+                awaitStartMutexUnlocked(controller1, "startMutex must be released before offline failEngineInstance()")
+
+                onlineState.value = true
+                assertTrue(controller1.startNetworkAndAwait(netB).isSuccess)
+                assertTrue(engine1.states.value[netB.id] is InstanceState.Running)
+
+                allowOfflineFail.complete(Unit)
+                withTimeout(2_000L) { offlineFailDone.await() }
+                assertTrue(withTimeout(2_000L) { offlineJob.await() }.isFailure)
+                assertTrue(
+                    "Stale offline failInstance must not overwrite newer Running instance",
+                    engine1.states.value[netB.id] is InstanceState.Running,
+                )
+            } finally {
+                if (!allowOfflineFail.isCompleted) allowOfflineFail.complete(Unit)
+                controller1.shutdown()
+                engine1.shutdown()
+            }
+
+            // Part 2: Watchdog abort with service teardown superseded by newer startService
+            val watchdogFailEntered = CompletableDeferred<Unit>()
+            val allowWatchdogFail = CompletableDeferred<Unit>()
+            val watchdogFailDone = CompletableDeferred<Unit>()
+            val blockFirstWatchdog = AtomicBoolean(true)
+            val engine2 = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
+            val netW = sampleNetwork("racy-watchdog")
+            val controller2 =
+                VpnController(
+                    engine = engine2,
+                    settingsSource = FakeSettingsSource(state = MutableStateFlow(AppSettings(enableVpn = false))),
+                    networksSource = FakeNetworksSource(state = MutableStateFlow(listOf(netW))),
+                    platform = FakePlatformBridge(stringFormatter = { resId, _ -> "res_$resId" }),
+                    connectivityMonitorFactory = { _, _ -> FakeConnectivityMonitor(initialOnline = true) },
+                    screenSleepMonitorFactory = { _ -> FakeScreenSleepMonitor(initialStarted = true) },
+                    dispatcher = Dispatchers.IO,
+                    connectWatchdogTimeoutMs = 50L,
+                    startEngineBatch = { entries -> engine2.startBatch(entries) },
+                    failEngineInstance = { id, msg, shouldProceed ->
+                        if (blockFirstWatchdog.compareAndSet(true, false)) {
+                            watchdogFailEntered.complete(Unit)
+                            allowWatchdogFail.await()
+                            engine2.failInstance(id, msg, shouldProceed = shouldProceed)
+                            watchdogFailDone.complete(Unit)
+                        } else {
+                            engine2.failInstance(id, msg, shouldProceed = shouldProceed)
+                        }
+                    },
+                )
+
+            try {
+                assertTrue(controller2.startServiceAndAwait(listOf(netW)).isSuccess)
+                withTimeout(2_000L) { watchdogFailEntered.await() }
+                awaitStartMutexUnlocked(controller2, "startMutex must be released before watchdog failEngineInstance()")
+
+                assertTrue(controller2.startServiceAndAwait(listOf(netW)).isSuccess)
+                assertTrue(engine2.states.value[netW.id] is InstanceState.Running)
+
+                allowWatchdogFail.complete(Unit)
+                withTimeout(2_000L) { watchdogFailDone.await() }
+                assertTrue(
+                    "Stale watchdog failInstance must not overwrite newer Running instance",
+                    engine2.states.value[netW.id] is InstanceState.Running,
+                )
+                assertTrue(controller2.serviceRunning.value)
+            } finally {
+                if (!allowWatchdogFail.isCompleted) allowWatchdogFail.complete(Unit)
+                controller2.shutdown()
+                engine2.shutdown()
+            }
+        }
+
     private suspend fun awaitStartMutexUnlocked(
         controller: VpnController,
         message: String,

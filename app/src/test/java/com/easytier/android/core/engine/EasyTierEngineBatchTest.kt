@@ -175,6 +175,37 @@ class EasyTierEngineBatchTest {
         }
 
     @Test
+    fun `failInstance skips native teardown and preserves Running state when shouldProceed returns false`() =
+        runBlocking {
+            val bridge = FakeNativeBridge()
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = bridge,
+                    ioDispatcher = Dispatchers.Default,
+                    clockMs = { 1_000L },
+                )
+            try {
+                engine.start(savedNetwork("net-1"), "instance_name = \"net-1\"")
+                bridge.retainCalls.set(0)
+
+                engine.failInstance("net-1", "stale timeout", shouldProceed = { false })
+
+                assertEquals(0, bridge.retainCalls.get())
+                assertTrue(engine.states.value["net-1"] is InstanceState.Running)
+
+                engine.failInstance("net-1", "real timeout")
+
+                assertEquals(1, bridge.retainCalls.get())
+                val finalState = engine.states.value["net-1"]
+                assertTrue(finalState is InstanceState.Error)
+                assertEquals("real timeout", (finalState as InstanceState.Error).message)
+            } finally {
+                engine.shutdown()
+            }
+        }
+
+    @Test
     fun `keys states and native retain set by SavedNetwork id and logs human-readable networkName`() =
         runBlocking {
             val netId = "550e8400-e29b-41d4-a716-446655440010"
