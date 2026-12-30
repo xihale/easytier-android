@@ -123,6 +123,8 @@ class BackupArchiveCodecTest {
         assertTrue(decodePass.all { it == '\u0000' })
         assertTrue(header.encrypted)
         assertEquals(2, decoded.networks.size)
+        assertEquals("old-instance-id-1", decoded.networks[0].backupRefId)
+        assertEquals("old-instance-id-2", decoded.networks[1].backupRefId)
         assertNull(decoded.networks[0].config.instanceId)
         assertEquals("super-secret-mesh-token-98765", decoded.networks[0].config.networkSecret)
         assertTrue(decoded.networks[0].enabled)
@@ -263,5 +265,56 @@ class BackupArchiveCodecTest {
         val jcaKey = BackupArchiveCodec.deriveKeyPbkdf2HmacSha256(pass, salt, 1_500, 32)
         val fallbackKey = BackupArchiveCodec.deriveKeyPbkdf2HmacSha256Fallback(pass, salt, 1_500, 32)
         assertArrayEquals(jcaKey, fallbackKey)
+    }
+
+    @Test
+    fun `legacy v1 archive without backup_ref_id decodes cleanly with null backupRefId`() {
+        val legacyJson =
+            """
+            {
+              "schema_version": 1,
+              "created_at": 1750000000000,
+              "app_version": "0.4.0",
+              "networks": [
+                {
+                  "config": {
+                    "network_name": "legacy-mesh"
+                  },
+                  "enabled": true
+                }
+              ],
+              "settings": {
+                "auto_tunnel_enabled": true,
+                "wifi_ssid_network_mappings": {
+                  "OfficeWiFi": "stale-uuid-1"
+                },
+                "auto_tunnel_mobile_data_network_id": "stale-uuid-1"
+              }
+            }
+            """.trimIndent()
+        val zipOut = ByteArrayOutputStream()
+        ZipOutputStream(zipOut).use { zos ->
+            zos.putNextEntry(ZipEntry(BackupArchiveCodec.PAYLOAD_ENTRY_NAME))
+            zos.write(legacyJson.toByteArray(Charsets.UTF_8))
+            zos.closeEntry()
+        }
+        val zipBytes = zipOut.toByteArray()
+        val headerJson = """{"schema_version":1,"encrypted":false}""".toByteArray(Charsets.UTF_8)
+        val archiveBytes =
+            ByteBuffer
+                .allocate(4 + 4 + headerJson.size + zipBytes.size)
+                .order(ByteOrder.BIG_ENDIAN)
+                .put("ETBK".toByteArray(Charsets.US_ASCII))
+                .putInt(headerJson.size)
+                .put(headerJson)
+                .put(zipBytes)
+                .array()
+
+        val (header, decoded) = BackupArchiveCodec.decode(archiveBytes, passphrase = null).getOrThrow()
+        assertEquals(1, header.schemaVersion)
+        assertEquals(1, decoded.networks.size)
+        assertNull(decoded.networks[0].backupRefId)
+        assertEquals("legacy-mesh", decoded.networks[0].config.networkName)
+        assertTrue(decoded.hasUnresolvableAutoTunnelMappings())
     }
 }

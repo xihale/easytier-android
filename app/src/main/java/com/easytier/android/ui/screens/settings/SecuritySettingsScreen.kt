@@ -56,6 +56,8 @@ import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.BiometricSecretGuard
 import com.easytier.android.util.LocalSecretAuthenticator
+import com.easytier.android.util.SecretAuthFailure
+import com.easytier.android.util.toUserMessage
 import kotlinx.coroutines.launch
 
 private val APP_LOCK_TIMEOUT_OPTIONS =
@@ -159,6 +161,29 @@ internal fun SecuritySettingsContent(
         }
     }
 
+    fun handleAuthFailure(failure: SecretAuthFailure) {
+        val message = failure.toUserMessage(resources) ?: return
+        haptics.reject()
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            val actionLabel =
+                if (failure == SecretAuthFailure.AuthenticatorUnavailable) {
+                    resources.getString(R.string.security_device_lock_required_action)
+                } else {
+                    null
+                }
+            val result =
+                snackbar.showSnackbar(
+                    message = message,
+                    actionLabel = actionLabel,
+                    duration = SnackbarDuration.Long,
+                )
+            if (result == SnackbarResult.ActionPerformed) {
+                launchDeviceLockSettings()
+            }
+        }
+    }
+
     fun handleAppLockToggle(wantEnabled: Boolean) {
         val currentlySecure = isDeviceSecureProvider(context)
         deviceSecure = currentlySecure
@@ -184,7 +209,7 @@ internal fun SecuritySettingsContent(
                 title = authEnableTitle,
                 subtitle = authEnableSubtitle,
                 onAuthenticated = { onAppLockEnabledChange(true) },
-                onCancelledOrFailed = { haptics.reject() },
+                onCancelledOrFailed = ::handleAuthFailure,
             )
         } else {
             if (!currentlySecure) {
@@ -196,7 +221,7 @@ internal fun SecuritySettingsContent(
                 title = authDisableTitle,
                 subtitle = authDisableSubtitle,
                 onAuthenticated = { onAppLockEnabledChange(false) },
-                onCancelledOrFailed = { haptics.reject() },
+                onCancelledOrFailed = ::handleAuthFailure,
             )
         }
     }

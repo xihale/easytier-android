@@ -542,18 +542,29 @@
     <string name="settings_always_on_vpn_subtitle_off">Off · Configure in Android VPN settings</string>
     <string name="settings_always_on_vpn_subtitle_inactive">Start VPN to check live status</string>
     <string name="settings_always_on_vpn_subtitle_unsupported">Configure in Android VPN settings</string>
+    <string name="settings_always_on_vpn_subtitle_vpn_off">Inactive (VPN mode off)</string>
     <string name="settings_always_on_vpn_sheet_desc">Keep EasyTier connected after device reboots and optionally block traffic outside the VPN.</string>
     <string name="settings_always_on_vpn_lockdown_label">Block connections without VPN</string>
     <string name="settings_always_on_vpn_status_active">Active</string>
     <string name="settings_always_on_vpn_status_off">Off</string>
     <string name="settings_always_on_vpn_status_vpn_stopped">VPN stopped</string>
+    <string name="settings_always_on_vpn_status_vpn_off">VPN mode off</string>
     <string name="settings_always_on_vpn_status_lockdown">Active · Lockdown</string>
     <string name="settings_always_on_vpn_fallback_inactive">Connect EasyTier VPN to read live Always-On and lockdown status from Android, or check directly in system VPN settings.</string>
     <string name="settings_always_on_vpn_fallback_unsupported">Android 9 and earlier do not expose live Always-On VPN status to apps. You can still configure it in Android VPN settings.</string>
+    <string name="settings_always_on_vpn_fallback_vpn_off">EasyTier is running in Engine-only mode. Android Always-On VPN applies only when VPN mode is enabled. You can still open system VPN settings to inspect or turn off an existing entry.</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_title">Avoid \"Block connections without VPN\"</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_active_title">Lockdown connectivity conflict</string>
+    <string name="settings_always_on_vpn_lockdown_warning_auto_tunnel">Auto-tunneling is enabled. If you also turn on Android\'s \"Block connections without VPN\", all device internet will be blocked whenever Auto-tunneling stops the VPN.</string>
+    <string name="settings_always_on_vpn_lockdown_warning_idle_sleep">Screen-off idle sleep is enabled. If you also turn on Android\'s \"Block connections without VPN\", all device internet will be blocked whenever idle sleep stops the VPN.</string>
+    <string name="settings_always_on_vpn_lockdown_warning_both">Auto-tunneling and Screen-off idle sleep are enabled. If you also turn on Android\'s \"Block connections without VPN\", all device internet will be blocked whenever either feature stops the VPN.</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_auto_tunnel">Android\'s \"Block connections without VPN\" is active while Auto-tunneling is enabled. Stopping the VPN will cut off all device internet. Turn off \"Block connections without VPN\" in system VPN settings or disable Auto-tunneling.</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_idle_sleep">Android\'s \"Block connections without VPN\" is active while Screen-off idle sleep is enabled. Stopping the VPN will cut off all device internet. Turn off \"Block connections without VPN\" in system VPN settings or disable Screen-off idle sleep.</string>
+    <string name="settings_always_on_vpn_lockdown_conflict_both">Android\'s \"Block connections without VPN\" is active while Auto-tunneling and Screen-off idle sleep are enabled. Stopping the VPN will cut off all device internet. Turn off \"Block connections without VPN\" in system VPN settings or disable those automation features.</string>
     <string name="settings_always_on_vpn_steps_title">How to configure in Android</string>
     <string name="settings_always_on_vpn_step_1">Tap Open VPN settings below</string>
     <string name="settings_always_on_vpn_step_2">Select the gear icon next to EasyTier</string>
-    <string name="settings_always_on_vpn_step_3">Turn on Always-on VPN, and optionally Block connections without VPN</string>
+    <string name="settings_always_on_vpn_step_3">Turn on Always-on VPN. Avoid enabling Block connections without VPN if you use Auto-tunneling or Screen-off idle sleep</string>
     <string name="settings_always_on_vpn_open_settings">Open VPN settings</string>
     <string name="settings_split_tunnel">Split tunneling</string>
     <string name="settings_split_tunnel_summary_off">Off</string>
@@ -661,6 +672,7 @@
     <string name="settings_permissions_always_on_desc">Keep the tunnel active across reboots and optionally block traffic outside the VPN</string>
     <string name="settings_permissions_always_on_desc_active">Android keeps EasyTier connected automatically across reboots</string>
     <string name="settings_permissions_always_on_desc_lockdown">Always-On VPN and block connections without VPN are both active</string>
+    <string name="settings_permissions_always_on_desc_vpn_off">VPN mode is off. Android Always-On VPN applies only when VPN mode is enabled</string>
     <string name="settings_permissions_always_on_action">Setup guide</string>
     <string name="settings_permissions_status_checking">Checking</string>
     <string name="settings_permissions_status_granted">Granted</string>
@@ -1039,6 +1051,11 @@
     <string name="biometric_reveal_secret_subtitle">Verify identity to view plaintext secret</string>
     <string name="biometric_export_title">Unlock configuration export</string>
     <string name="biometric_export_subtitle">Verify identity to view or export plaintext secrets</string>
+    <string name="biometric_auth_error_temporary_lockout">Too many attempts. Biometrics are temporarily locked; wait a moment and try again or use your device screen lock.</string>
+    <string name="biometric_auth_error_permanent_lockout">Biometrics are locked. Unlock with your device PIN, pattern, or password before trying again.</string>
+    <string name="biometric_auth_error_unavailable">Biometric or device credential verification is currently unavailable. Check your Android security settings.</string>
+    <string name="biometric_auth_error_generic">Authentication failed. Please try again.</string>
+    <string name="biometric_auth_error_generic_with_detail">Authentication failed: %1$s</string>
 
     <!-- VPN foreground service notifications -->
     <string name="vpn_channel_name">EasyTier VPN</string>
@@ -1438,7 +1455,7 @@
     <string name="backup_err_passphrase_mismatch">Passphrases do not match</string>
     <string name="backup_saved_snackbar">Backup archive saved</string>
     <string name="backup_err_save_failed">Failed to save backup: %1$s</string>
-    <string name="backup_restore_intro">Choose a previously exported .etbackup archive. The file is decrypted and verified before stopping active services or modifying local data.</string>
+    <string name="backup_restore_intro">Choose a previously exported .etbackup archive. The file is decrypted and verified first; confirming restore permanently replaces all local networks and portable settings instead of merging them.</string>
     <string name="backup_action_choose_file">Choose backup file (.etbackup)</string>
     <string name="backup_action_change_file">Change file</string>
     <string name="backup_selected_file_label">Selected: %1$s</string>
@@ -1446,8 +1463,14 @@
     <string name="backup_preview_title">Backup contents</string>
     <string name="backup_preview_networks">%1$d networks (%2$d enabled, fresh instance IDs on restore)</string>
     <string name="backup_preview_dns_hosts">DNS (%1$d servers), custom hosts (%2$d) &amp; preferences</string>
+    <string name="backup_restore_overwrite_warning_title">Replaces all local data</string>
+    <string name="backup_restore_overwrite_warning_body">Restoring permanently replaces all saved networks and portable settings on this device instead of merging them.</string>
+    <string name="backup_restore_compare_networks">Networks: %1$d local → %2$d in backup</string>
+    <string name="backup_restore_compare_trusted_wifi">Trusted Wi-Fi: %1$d local → %2$d in backup</string>
+    <string name="backup_restore_compare_split_tunnel">Split-tunnel apps: %1$d local → %2$d in backup</string>
+    <string name="backup_restore_legacy_mappings_notice">This backup contains legacy or unresolvable auto-tunnel network mappings. Those rules will reset to all enabled networks.</string>
     <string name="backup_restore_stop_service_notice">Active VPN and auto-tunnel services will stop before restoring.</string>
-    <string name="backup_action_confirm_restore">Restore backup</string>
+    <string name="backup_action_confirm_restore">Replace &amp; restore</string>
     <string name="backup_restore_success_title">Backup restored</string>
     <string name="backup_restore_success_detail">Restored %1$d networks, %2$d trusted Wi-Fi SSIDs, %3$d split-tunnel apps, and all portable preferences.</string>
     <string name="backup_err_auth_failed">Incorrect passphrase or corrupted backup file. No local data was changed.</string>

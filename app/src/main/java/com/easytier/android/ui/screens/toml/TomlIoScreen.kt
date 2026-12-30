@@ -160,6 +160,7 @@ import com.easytier.android.util.SensitiveClipboard
 import com.easytier.android.util.hasCameraHardware
 import com.easytier.android.util.launchCreateDocumentSafely
 import com.easytier.android.util.launchOpenDocumentSafely
+import com.easytier.android.util.toUserMessage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -682,7 +683,13 @@ fun TomlIoScreen(
                 exportUnlocked = true
                 action()
             },
-            onCancelledOrFailed = {},
+            onCancelledOrFailed = { failure ->
+                val message = failure.toUserMessage(resources)
+                if (message != null) {
+                    haptics.reject()
+                    toast(message)
+                }
+            },
         )
     }
 
