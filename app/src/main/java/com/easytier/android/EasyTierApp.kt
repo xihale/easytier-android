@@ -329,6 +329,8 @@ class EasyTierApp : Application() {
     private fun registerForegroundVisibilityCallbacks() {
         registerActivityLifecycleCallbacks(
             object : ActivityLifecycleCallbacks {
+                private var skipNextAppLockForegroundForActivity: Activity? = null
+
                 override fun onActivityPreCreated(
                     activity: Activity,
                     savedInstanceState: Bundle?,
@@ -344,14 +346,27 @@ class EasyTierApp : Application() {
                 ) {
                     if (activity is MainActivity) {
                         triggerBootThemePreloadOnce()
+                        if (!containerLazy.isInitialized() || !container.isAppLockManagerInitialized) {
+                            skipNextAppLockForegroundForActivity = activity
+                        }
                     }
                 }
 
                 override fun onActivityStarted(activity: Activity) {
+                    val wasCreatedWithoutAppLockManager =
+                        (skipNextAppLockForegroundForActivity === activity).also {
+                            if (it) {
+                                skipNextAppLockForegroundForActivity = null
+                            }
+                        }
+                    val skipAppLockForeground =
+                        wasCreatedWithoutAppLockManager &&
+                            containerLazy.isInitialized() &&
+                            container.isAppLockManagerInitialized
                     if (startedActivityCount.getAndIncrement() == 0) {
                         container.engine.setForeground(true)
                         container.vpnController.onAppForeground()
-                        if (activity is MainActivity || container.isAppLockManagerInitialized) {
+                        if (!skipAppLockForeground && (activity is MainActivity || container.isAppLockManagerInitialized)) {
                             container.appLockManager.onAppForeground()
                         }
                     }
@@ -383,7 +398,11 @@ class EasyTierApp : Application() {
                     outState: Bundle,
                 ) = Unit
 
-                override fun onActivityDestroyed(activity: Activity) = Unit
+                override fun onActivityDestroyed(activity: Activity) {
+                    if (skipNextAppLockForegroundForActivity === activity) {
+                        skipNextAppLockForegroundForActivity = null
+                    }
+                }
             },
         )
     }

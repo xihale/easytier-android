@@ -2,6 +2,7 @@ package com.easytier.android
 
 import android.app.Activity
 import android.app.Application
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
@@ -471,6 +472,86 @@ class AppContainerStartupTest {
 
             freshApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
             shadowOf(Looper.getMainLooper()).idle()
+        }
+
+    @Test
+    fun mainActivityColdStartSkipsRedundantAppLockForegroundCheckWhileWarmResumeAndPreInitRunIt(): Unit =
+        runBlocking {
+            val baseApp = RuntimeEnvironment.getApplication() as EasyTierApp
+            val keyguardManager = baseApp.getSystemService(KeyguardManager::class.java)
+            shadowOf(keyguardManager).setIsDeviceSecure(true)
+            baseApp.container.settingsRepository.setAppLockEnabled(true)
+            withTimeout(5_000) {
+                baseApp.container.settingsRepository.settings
+                    .first { it.appLockEnabled }
+            }
+
+            val attachMethod = ContextWrapper::class.java.getDeclaredMethod("attachBaseContext", Context::class.java)
+            attachMethod.isAccessible = true
+            val callbacksField = Application::class.java.getDeclaredField("mActivityLifecycleCallbacks")
+            callbacksField.isAccessible = true
+
+            val coldApp = EasyTierApp()
+            attachMethod.invoke(coldApp, baseApp)
+            coldApp.onCreate()
+            @Suppress("UNCHECKED_CAST")
+            val coldCallbacks = callbacksField.get(coldApp) as List<Application.ActivityLifecycleCallbacks>
+            val coldActivity = MainActivity()
+
+            val preInitApp = EasyTierApp()
+            attachMethod.invoke(preInitApp, baseApp)
+            preInitApp.onCreate()
+            @Suppress("UNCHECKED_CAST")
+            val preInitCallbacks = callbacksField.get(preInitApp) as List<Application.ActivityLifecycleCallbacks>
+            val preInitActivity = MainActivity()
+
+            try {
+                // 1. Cold start: onActivityCreated runs before MainActivity.onCreate() initializes appLockManager
+                coldCallbacks.forEach { it.onActivityCreated(coldActivity, null) }
+                assertTrue(coldApp.container.appLockManager.isLocked.value)
+
+                // Flipping device security before first onActivityStarted proves the redundant onAppForeground() is skipped
+                shadowOf(keyguardManager).setIsDeviceSecure(false)
+                coldCallbacks.forEach { it.onActivityStarted(coldActivity) }
+                assertTrue(coldApp.container.appLockManager.isLocked.value)
+
+                // 2. Warm resume: stop -> start must run onAppForeground() and observe the updated device security
+                shadowOf(keyguardManager).setIsDeviceSecure(true)
+                coldCallbacks.forEach { it.onActivityStopped(coldActivity) }
+                assertTrue(coldApp.container.appLockManager.isLocked.value)
+                shadowOf(keyguardManager).setIsDeviceSecure(false)
+                coldCallbacks.forEach { it.onActivityStarted(coldActivity) }
+                assertFalse(coldApp.container.appLockManager.isLocked.value)
+                coldCallbacks.forEach { it.onActivityStopped(coldActivity) }
+                coldCallbacks.forEach { it.onActivityDestroyed(coldActivity) }
+
+                // Re-enable appLockEnabled in store after auto-disable from the insecure warm resume check
+                shadowOf(keyguardManager).setIsDeviceSecure(true)
+                baseApp.container.settingsRepository.setAppLockEnabled(true)
+                withTimeout(5_000) {
+                    baseApp.container.settingsRepository.settings
+                        .first { it.appLockEnabled }
+                }
+
+                // 3. Pre-initialized background process: appLockManager exists before MainActivity.onCreate()
+                assertTrue(preInitApp.container.appLockManager.isLocked.value)
+                shadowOf(keyguardManager).setIsDeviceSecure(false)
+                preInitCallbacks.forEach { it.onActivityCreated(preInitActivity, null) }
+                preInitCallbacks.forEach { it.onActivityStarted(preInitActivity) }
+                assertFalse(preInitApp.container.appLockManager.isLocked.value)
+                preInitCallbacks.forEach { it.onActivityStopped(preInitActivity) }
+                preInitCallbacks.forEach { it.onActivityDestroyed(preInitActivity) }
+            } finally {
+                shadowOf(keyguardManager).setIsDeviceSecure(false)
+                baseApp.container.settingsRepository.setAppLockEnabled(false)
+                withTimeout(5_000) {
+                    baseApp.container.settingsRepository.settings
+                        .first { !it.appLockEnabled }
+                }
+                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+                preInitApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+                shadowOf(Looper.getMainLooper()).idle()
+            }
         }
 
     private class TrackingSharedPrefsContext(

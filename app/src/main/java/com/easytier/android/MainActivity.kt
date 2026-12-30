@@ -109,7 +109,6 @@ import com.easytier.android.ui.screens.toml.TomlImportAction
 import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
-import com.easytier.android.util.BiometricSecretGuard
 import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.SecureWindowController
 import kotlinx.coroutines.CoroutineDispatcher
@@ -145,7 +144,7 @@ class MainActivity : FragmentActivity() {
         // 初始设置快照（内存快照或轻量缓存）：避免主线程阻塞 DataStore I/O，首帧不闪主题与隐私窗口
         val initialSettings = container.settingsRepository.initialSettings()
         if (initialSettings.screenProtectionEnabled ||
-            (initialSettings.appLockEnabled && BiometricSecretGuard.isDeviceSecure(this))
+            (initialSettings.appLockEnabled && container.appLockManager.isLocked.value)
         ) {
             SecureWindowController.acquire(window, globalSecureWindowToken)
         }
