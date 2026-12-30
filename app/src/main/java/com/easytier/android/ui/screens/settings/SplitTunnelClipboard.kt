@@ -3,6 +3,11 @@ package com.easytier.android.ui.screens.settings
 private val PACKAGE_SPLIT_REGEX = Regex("[\\s,;]+")
 private val ANDROID_PACKAGE_NAME_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9_]*(\\.[a-zA-Z0-9_]+)+$")
 
+internal data class ParsedSplitTunnelPackages(
+    val valid: List<String>,
+    val invalidCount: Int,
+)
+
 internal data class MatchedSplitTunnelPackages(
     val matched: Set<String>,
     val skippedCount: Int,
@@ -22,18 +27,30 @@ internal fun formatSplitTunnelPackages(packages: Collection<String>): String =
         .joinToString(separator = "\n")
 
 /**
- * Parses clipboard text separated by whitespace, commas, or semicolons and retains
- * distinct valid Android package names in encounter order.
+ * Parses clipboard text separated by whitespace, commas, or semicolons, retaining
+ * distinct valid Android package names in encounter order and counting distinct
+ * non-empty malformed tokens.
  */
-internal fun parseSplitTunnelPackages(text: String): List<String> =
-    text
-        .trim()
-        .split(PACKAGE_SPLIT_REGEX)
-        .asSequence()
-        .map(String::trim)
-        .filter { token -> token.isNotEmpty() && ANDROID_PACKAGE_NAME_REGEX.matches(token) }
-        .distinct()
-        .toList()
+internal fun parseSplitTunnelPackages(text: String): ParsedSplitTunnelPackages {
+    val tokens =
+        text
+            .trim()
+            .split(PACKAGE_SPLIT_REGEX)
+            .asSequence()
+            .map(String::trim)
+            .filter(String::isNotEmpty)
+            .distinct()
+    val valid = mutableListOf<String>()
+    var invalidCount = 0
+    for (token in tokens) {
+        if (ANDROID_PACKAGE_NAME_REGEX.matches(token)) {
+            valid.add(token)
+        } else {
+            invalidCount++
+        }
+    }
+    return ParsedSplitTunnelPackages(valid = valid, invalidCount = invalidCount)
+}
 
 /**
  * Matches parsed package names against currently installed apps while always excluding

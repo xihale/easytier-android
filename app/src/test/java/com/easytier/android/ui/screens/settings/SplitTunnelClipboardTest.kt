@@ -34,20 +34,30 @@ class SplitTunnelClipboardTest {
             trailing.dot.
             com..double
             123.numeric.start
+            not_a_package
             cn.10086.app
             com.alpha.bank
             """.trimIndent()
 
         assertEquals(
-            listOf("com.gamma.mail", "com.alpha.bank", "com.beta.chat", "cn.10086.app"),
+            ParsedSplitTunnelPackages(
+                valid = listOf("com.gamma.mail", "com.alpha.bank", "com.beta.chat", "cn.10086.app"),
+                invalidCount = 6,
+            ),
             parseSplitTunnelPackages(raw),
         )
     }
 
     @Test
-    fun `parseSplitTunnelPackages returns empty list for blank or invalid text`() {
-        assertEquals(emptyList<String>(), parseSplitTunnelPackages("   \n\t,;  "))
-        assertEquals(emptyList<String>(), parseSplitTunnelPackages("hello world 12345"))
+    fun `parseSplitTunnelPackages returns empty valid list and counts distinct invalid tokens`() {
+        assertEquals(
+            ParsedSplitTunnelPackages(valid = emptyList(), invalidCount = 0),
+            parseSplitTunnelPackages("   \n\t,;  "),
+        )
+        assertEquals(
+            ParsedSplitTunnelPackages(valid = emptyList(), invalidCount = 3),
+            parseSplitTunnelPackages("hello world 12345 hello"),
+        )
     }
 
     @Test

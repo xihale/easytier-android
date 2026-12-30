@@ -570,6 +570,7 @@
     <string name="settings_split_tunnel_summary_vpn_off_with_rule">Inactive (VPN mode off) · %1$s</string>
     <string name="split_tunnel_vpn_off_banner">VPN mode is off. You can still configure split-tunnel rules now; they will take effect once VPN mode is enabled.</string>
     <string name="split_tunnel_live_rebuild_notice">Saved. The VPN tunnel will refresh automatically.</string>
+    <string name="split_tunnel_bulk_live_rebuild_format">%1$s · VPN will refresh</string>
     <string name="split_tunnel_cleared_snackbar">Cleared selected apps</string>
     <string name="split_tunnel_mode_section">Mode</string>
     <string name="split_tunnel_mode_off">Off</string>
@@ -592,6 +593,14 @@
     <string name="split_tunnel_copy_from_network">Copy from another network</string>
     <string name="split_tunnel_copy_from_network_desc">Choose a profile to copy its selected app list</string>
     <string name="split_tunnel_copy_source_global">Global default</string>
+    <plurals name="split_tunnel_selected_visible_snackbar">
+        <item quantity="one">Selected %1$d app</item>
+        <item quantity="other">Selected %1$d apps</item>
+    </plurals>
+    <plurals name="split_tunnel_deselected_visible_snackbar">
+        <item quantity="one">Deselected %1$d app</item>
+        <item quantity="other">Deselected %1$d apps</item>
+    </plurals>
     <plurals name="split_tunnel_copied_snackbar">
         <item quantity="one">Copied %1$d package</item>
         <item quantity="other">Copied %1$d packages</item>
@@ -601,8 +610,8 @@
         <item quantity="other">Pasted %1$d apps</item>
     </plurals>
     <plurals name="split_tunnel_pasted_with_skipped_snackbar">
-        <item quantity="one">Pasted %1$d app (%2$d not installed)</item>
-        <item quantity="other">Pasted %1$d apps (%2$d not installed)</item>
+        <item quantity="one">Pasted %1$d app (%2$d skipped)</item>
+        <item quantity="other">Pasted %1$d apps (%2$d skipped)</item>
     </plurals>
     <string name="split_tunnel_paste_empty_snackbar">No valid package names in clipboard</string>
     <string name="split_tunnel_paste_none_installed_snackbar">None of the pasted apps are installed</string>
