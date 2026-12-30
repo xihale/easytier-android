@@ -30,15 +30,16 @@ internal fun Service.safeStartForeground(
     notificationId: Int,
     notification: Notification,
     logTag: String,
-) {
+): Boolean {
     gate.markStartForegroundCalled()
-    runCatching {
+    return runCatching {
         ServiceCompat.startForeground(
             this,
             notificationId,
             notification,
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
         )
+        true
     }.onFailure { err ->
         val msg = "startForeground 受限降级为普通状态通知: ${err.message}"
         Log.w(logTag, msg)
@@ -52,7 +53,21 @@ internal fun Service.safeStartForeground(
             getSystemService(NotificationManager::class.java)
                 ?.notify(notificationId, notification)
         }
-    }
+    }.getOrDefault(false)
+}
+
+internal fun Context.postNotificationInPlace(
+    notificationId: Int,
+    notification: Notification,
+    logTag: String,
+): Boolean {
+    val manager = getSystemService(NotificationManager::class.java) ?: return false
+    return runCatching {
+        manager.notify(notificationId, notification)
+        true
+    }.onFailure { err ->
+        Log.w(logTag, "原地刷新前台通知失败: ${err.message}")
+    }.getOrDefault(false)
 }
 
 internal fun Context.createNotificationChannel(
@@ -74,28 +89,96 @@ internal fun Context.createNotificationChannel(
     }
 }
 
+internal interface PendingIntentCreator {
+    fun getActivity(
+        context: Context,
+        requestCode: Int,
+        intent: Intent,
+        flags: Int,
+    ): PendingIntent
+
+    fun getService(
+        context: Context,
+        requestCode: Int,
+        intent: Intent,
+        flags: Int,
+    ): PendingIntent
+
+    object Default : PendingIntentCreator {
+        override fun getActivity(
+            context: Context,
+            requestCode: Int,
+            intent: Intent,
+            flags: Int,
+        ): PendingIntent = PendingIntent.getActivity(context, requestCode, intent, flags)
+
+        override fun getService(
+            context: Context,
+            requestCode: Int,
+            intent: Intent,
+            flags: Int,
+        ): PendingIntent = PendingIntent.getService(context, requestCode, intent, flags)
+    }
+}
+
+internal class OngoingNotificationPendingIntents(
+    val contentIntent: PendingIntent,
+    val stopIntent: PendingIntent,
+    val reconnectIntent: PendingIntent? = null,
+) {
+    companion object {
+        private const val REQUEST_CODE_CONTENT = 0
+        private const val REQUEST_CODE_STOP = 1
+        private const val REQUEST_CODE_RECONNECT = 2
+        private const val PENDING_INTENT_FLAGS =
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+
+        @Volatile
+        internal var creator: PendingIntentCreator = PendingIntentCreator.Default
+
+        fun create(
+            context: Context,
+            stopActionIntent: Intent,
+            reconnectActionIntent: Intent? = null,
+        ): OngoingNotificationPendingIntents {
+            val activeCreator = creator
+            return OngoingNotificationPendingIntents(
+                contentIntent =
+                    activeCreator.getActivity(
+                        context = context,
+                        requestCode = REQUEST_CODE_CONTENT,
+                        intent = Intent(context, MainActivity::class.java),
+                        flags = PENDING_INTENT_FLAGS,
+                    ),
+                stopIntent =
+                    activeCreator.getService(
+                        context = context,
+                        requestCode = REQUEST_CODE_STOP,
+                        intent = stopActionIntent,
+                        flags = PENDING_INTENT_FLAGS,
+                    ),
+                reconnectIntent =
+                    reconnectActionIntent?.let { reconnectIntent ->
+                        activeCreator.getService(
+                            context = context,
+                            requestCode = REQUEST_CODE_RECONNECT,
+                            intent = reconnectIntent,
+                            flags = PENDING_INTENT_FLAGS,
+                        )
+                    },
+            )
+        }
+    }
+}
+
 internal fun Context.buildOngoingNotification(
     channelId: String,
     text: String,
-    stopActionIntent: Intent,
+    pendingIntents: OngoingNotificationPendingIntents,
     priority: Int? = null,
     sessionStartWallClockMs: Long? = null,
-    reconnectActionIntent: Intent? = null,
+    includeReconnectAction: Boolean = pendingIntents.reconnectIntent != null,
 ): Notification {
-    val contentIntent =
-        PendingIntent.getActivity(
-            this,
-            0,
-            Intent(this, MainActivity::class.java),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
-    val stopIntent =
-        PendingIntent.getService(
-            this,
-            1,
-            stopActionIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-        )
     val builder =
         NotificationCompat
             .Builder(this, channelId)
@@ -103,7 +186,7 @@ internal fun Context.buildOngoingNotification(
             .setContentTitle(getString(R.string.app_name))
             .setContentText(text)
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-            .setContentIntent(contentIntent)
+            .setContentIntent(pendingIntents.contentIntent)
             .setOngoing(true)
             .setSilent(true)
     if (sessionStartWallClockMs != null && sessionStartWallClockMs > 0L) {
@@ -112,22 +195,37 @@ internal fun Context.buildOngoingNotification(
             .setShowWhen(true)
             .setUsesChronometer(true)
     }
-    if (reconnectActionIntent != null) {
-        val reconnectIntent =
-            PendingIntent.getService(
-                this,
-                2,
-                reconnectActionIntent,
-                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
-            )
-        builder.addAction(0, getString(R.string.vpn_action_reconnect), reconnectIntent)
+    if (includeReconnectAction && pendingIntents.reconnectIntent != null) {
+        builder.addAction(0, getString(R.string.vpn_action_reconnect), pendingIntents.reconnectIntent)
     }
-    builder.addAction(0, getString(R.string.vpn_action_stop), stopIntent)
+    builder.addAction(0, getString(R.string.vpn_action_stop), pendingIntents.stopIntent)
     if (priority != null) {
         builder.setPriority(priority)
     }
     return builder.build()
 }
+
+internal fun Context.buildOngoingNotification(
+    channelId: String,
+    text: String,
+    stopActionIntent: Intent,
+    priority: Int? = null,
+    sessionStartWallClockMs: Long? = null,
+    reconnectActionIntent: Intent? = null,
+): Notification =
+    buildOngoingNotification(
+        channelId = channelId,
+        text = text,
+        pendingIntents =
+            OngoingNotificationPendingIntents.create(
+                context = this,
+                stopActionIntent = stopActionIntent,
+                reconnectActionIntent = reconnectActionIntent,
+            ),
+        priority = priority,
+        sessionStartWallClockMs = sessionStartWallClockMs,
+        includeReconnectAction = reconnectActionIntent != null,
+    )
 
 /** 外部停止（通知栏「停止」/ VPN 被撤销 / TUN 建立失败）：重置服务开关并停全部核心实例。 */
 internal fun stopAllExternally(logTag: String) {

@@ -160,11 +160,13 @@ internal open class FakePlatformBridge(
     val elapsedMs: AtomicLong = AtomicLong(1_000L),
     val wallClockMs: AtomicLong = AtomicLong(1_700_000_000_000L),
     var onForegroundStart: ((String) -> Unit)? = null,
+    var onForegroundUpdate: ((String, Long?, String?) -> Unit)? = null,
     var onForegroundStop: (() -> Unit)? = null,
     var onPrepareVpn: (() -> Intent?)? = null,
     var onStartVpnTun: ((TunSpec) -> Unit)? = null,
     var onStartVpnTunWithMeta: ((TunSpec, List<String>, String?) -> Unit)? = null,
     var onUpdateVpnNotification: ((String, List<String>, String?) -> Unit)? = null,
+    var onUpdateVpnNotificationFull: ((String, List<String>, String?, Long?, String?) -> Unit)? = null,
     var onStopVpnTun: (() -> Unit)? = null,
     var onShowToast: ((String) -> Unit)? = null,
     var onPermissionAlert: ((String, String) -> Unit)? = null,
@@ -172,10 +174,12 @@ internal open class FakePlatformBridge(
     var stringFormatter: ((Int, Array<out Any>) -> String)? = null,
 ) : VpnPlatformBridge {
     val fgStartCalls = AtomicInteger(0)
+    val fgUpdateCalls = AtomicInteger(0)
     val fgStopCalls = AtomicInteger(0)
     val stopForegroundCalls: AtomicInteger
         get() = fgStopCalls
     val fgStartTexts = CopyOnWriteArrayList<String>()
+    val fgUpdateTexts = CopyOnWriteArrayList<String>()
     val foregroundTexts: CopyOnWriteArrayList<String>
         get() = fgStartTexts
     val vpnStartTunCalls = AtomicInteger(0)
@@ -237,6 +241,27 @@ internal open class FakePlatformBridge(
         onUpdateVpnNotification?.invoke(displayName, activeNetworkNames, activeExitNodeLabel)
     }
 
+    override fun updateVpnNotification(
+        displayName: String,
+        activeNetworkNames: List<String>,
+        activeExitNodeLabel: String?,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) {
+        val fullHook = onUpdateVpnNotificationFull
+        if (fullHook != null) {
+            fullHook(
+                displayName,
+                activeNetworkNames,
+                activeExitNodeLabel,
+                sessionStartWallClockMs,
+                trafficSummary,
+            )
+        } else {
+            updateVpnNotification(displayName, activeNetworkNames, activeExitNodeLabel)
+        }
+    }
+
     override fun stopVpnTun() {
         vpnStopTunCalls.incrementAndGet()
         onStopVpnTun?.invoke()
@@ -247,6 +272,16 @@ internal open class FakePlatformBridge(
         fgStartCalls.incrementAndGet()
         fgStartTexts.add(text)
         onForegroundStart?.invoke(text)
+    }
+
+    override fun updateForegroundNotification(
+        text: String,
+        sessionStartWallClockMs: Long?,
+        trafficSummary: String?,
+    ) {
+        fgUpdateCalls.incrementAndGet()
+        fgUpdateTexts.add(text)
+        onForegroundUpdate?.invoke(text, sessionStartWallClockMs, trafficSummary)
     }
 
     override fun stopForegroundService() {

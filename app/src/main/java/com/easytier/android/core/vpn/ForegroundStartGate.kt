@@ -18,6 +18,11 @@ internal class ForegroundStartGate {
     private var pendingStartForeground = false
     private var stopRequested = false
 
+    fun hasPendingStart(): Boolean =
+        synchronized(stateLock) {
+            pendingStartForeground
+        }
+
     fun markStartForegroundCalled() =
         synchronized(stateLock) {
             pendingStartForeground = false
