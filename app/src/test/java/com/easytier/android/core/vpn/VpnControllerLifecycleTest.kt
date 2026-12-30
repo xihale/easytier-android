@@ -1588,7 +1588,10 @@ class VpnControllerLifecycleTest {
             val engine = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
             val settingsFlow = MutableStateFlow(AppSettings(enableVpn = false))
             val netA = sampleNetwork("watchdog-a")
-            val netB = sampleNetwork("watchdog-b")
+            val netB =
+                sampleNetwork("watchdog-b").let { net ->
+                    net.copy(config = net.config.copy(networkingMethod = NetworkingMethod.Standalone))
+                }
             val networksFlow = MutableStateFlow(listOf(netA, netB))
             val connectivityMonitor = FakeConnectivityMonitor(initialOnline = true)
             val sleepMonitor = FakeScreenSleepMonitor(initialStarted = true)
@@ -1606,8 +1609,8 @@ class VpnControllerLifecycleTest {
                     connectWatchdogTimeoutMs = 50L,
                     startEngineBatch = { entries -> engine.startBatch(entries) },
                     stopEngineInstance = { id -> stoppedIds.add(id) },
-                    failEngineInstance = { _, _, _ ->
-                        if (failEntered.complete(Unit)) {
+                    failEngineInstance = { id, _, _ ->
+                        if (id == netA.id && failEntered.complete(Unit)) {
                             allowFailFinish.await()
                         }
                     },
@@ -1701,6 +1704,7 @@ class VpnControllerLifecycleTest {
             val blockFirstWatchdog = AtomicBoolean(true)
             val engine2 = EasyTierEngine(appContext = null, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
             val netW = sampleNetwork("racy-watchdog")
+            val netWRestarted = netW.copy(config = netW.config.copy(networkingMethod = NetworkingMethod.Standalone))
             val controller2 =
                 VpnController(
                     engine = engine2,
@@ -1729,7 +1733,7 @@ class VpnControllerLifecycleTest {
                 withTimeout(2_000L) { watchdogFailEntered.await() }
                 awaitStartMutexUnlocked(controller2, "startMutex must be released before watchdog failEngineInstance()")
 
-                assertTrue(controller2.startServiceAndAwait(listOf(netW)).isSuccess)
+                assertTrue(controller2.startServiceAndAwait(listOf(netWRestarted)).isSuccess)
                 assertTrue(engine2.states.value[netW.id] is InstanceState.Running)
 
                 allowWatchdogFail.complete(Unit)
