@@ -1167,7 +1167,13 @@ internal fun SettingsScreen(
             ?: stringResource(R.string.update_freq_off)
 
     val vpnSubtitle = vpnModeSubtitle(s)
-    val alwaysOnSubtitle = stringResource(alwaysOnVpnRowSubtitleRes(alwaysOnStatus))
+    val alwaysOnSubtitle =
+        stringResource(
+            alwaysOnVpnRowSubtitleRes(
+                status = alwaysOnStatus,
+                enableVpn = s.enableVpn,
+            ),
+        )
     val splitTunnelSubtitle = splitTunnelSummarySubtitle(s)
     val socksSubtitle =
         if (s.enableSocks5) {
@@ -1891,6 +1897,9 @@ internal fun SettingsScreen(
         PermissionsBottomSheet(
             status = permissionsStatus,
             alwaysOnStatus = alwaysOnStatus,
+            enableVpn = s.enableVpn,
+            autoTunnelEnabled = s.autoTunnelEnabled,
+            idleSleepEnabled = s.idleSleepMinutes > 0,
             errorMessage = permissionsSheetError,
             onOpenNotificationSettings = {
                 if (permissionsStatus == null) return@PermissionsBottomSheet
@@ -1928,6 +1937,9 @@ internal fun SettingsScreen(
     if (showAlwaysOnSheet) {
         AlwaysOnVpnBottomSheet(
             status = alwaysOnStatus,
+            enableVpn = s.enableVpn,
+            autoTunnelEnabled = s.autoTunnelEnabled,
+            idleSleepEnabled = s.idleSleepMinutes > 0,
             onOpenVpnSettings = { openVpnSettings(context) },
             onDismiss = { showAlwaysOnSheet = false },
         )
@@ -2518,82 +2530,230 @@ internal data class AlwaysOnBadgeUi(
     val tone: AlwaysOnBadgeTone,
 )
 
+internal enum class AlwaysOnConflictSeverity {
+    Warning,
+    Error,
+}
+
+internal data class AlwaysOnLockdownConflictUi(
+    val severity: AlwaysOnConflictSeverity,
+    @StringRes val titleRes: Int,
+    @StringRes val messageRes: Int,
+)
+
+internal data class AlwaysOnVpnUiState(
+    @StringRes val rowSubtitleRes: Int,
+    val badge: AlwaysOnBadgeUi,
+    @StringRes val permissionsDescriptionRes: Int,
+    @StringRes val sheetFallbackDescriptionRes: Int?,
+    val showLiveStatusRows: Boolean,
+    val isEngineOnly: Boolean,
+    val lockdownConflict: AlwaysOnLockdownConflictUi?,
+)
+
+internal fun resolveAlwaysOnVpnUiState(
+    status: AlwaysOnVpnStatus,
+    enableVpn: Boolean = true,
+    autoTunnelEnabled: Boolean = false,
+    idleSleepEnabled: Boolean = false,
+): AlwaysOnVpnUiState {
+    val isLockdownActive = status is AlwaysOnVpnStatus.Live && status.isLockdownEnabled
+    val lockdownConflict =
+        if (autoTunnelEnabled || idleSleepEnabled) {
+            val severity =
+                if (isLockdownActive) {
+                    AlwaysOnConflictSeverity.Error
+                } else {
+                    AlwaysOnConflictSeverity.Warning
+                }
+            val titleRes =
+                if (isLockdownActive) {
+                    R.string.settings_always_on_vpn_lockdown_conflict_active_title
+                } else {
+                    R.string.settings_always_on_vpn_lockdown_conflict_title
+                }
+            val messageRes =
+                when {
+                    isLockdownActive && autoTunnelEnabled && idleSleepEnabled -> {
+                        R.string.settings_always_on_vpn_lockdown_conflict_both
+                    }
+
+                    isLockdownActive && autoTunnelEnabled -> {
+                        R.string.settings_always_on_vpn_lockdown_conflict_auto_tunnel
+                    }
+
+                    isLockdownActive -> {
+                        R.string.settings_always_on_vpn_lockdown_conflict_idle_sleep
+                    }
+
+                    autoTunnelEnabled && idleSleepEnabled -> {
+                        R.string.settings_always_on_vpn_lockdown_warning_both
+                    }
+
+                    autoTunnelEnabled -> {
+                        R.string.settings_always_on_vpn_lockdown_warning_auto_tunnel
+                    }
+
+                    else -> {
+                        R.string.settings_always_on_vpn_lockdown_warning_idle_sleep
+                    }
+                }
+            AlwaysOnLockdownConflictUi(
+                severity = severity,
+                titleRes = titleRes,
+                messageRes = messageRes,
+            )
+        } else {
+            null
+        }
+
+    return when (status) {
+        AlwaysOnVpnStatus.UnsupportedApi -> {
+            if (!enableVpn) {
+                AlwaysOnVpnUiState(
+                    rowSubtitleRes = R.string.settings_always_on_vpn_subtitle_vpn_off,
+                    badge =
+                        AlwaysOnBadgeUi(
+                            labelRes = R.string.settings_always_on_vpn_status_vpn_off,
+                            tone = AlwaysOnBadgeTone.Neutral,
+                        ),
+                    permissionsDescriptionRes = R.string.settings_permissions_always_on_desc_vpn_off,
+                    sheetFallbackDescriptionRes = R.string.settings_always_on_vpn_fallback_vpn_off,
+                    showLiveStatusRows = false,
+                    isEngineOnly = true,
+                    lockdownConflict = lockdownConflict,
+                )
+            } else {
+                AlwaysOnVpnUiState(
+                    rowSubtitleRes = R.string.settings_always_on_vpn_subtitle_unsupported,
+                    badge =
+                        AlwaysOnBadgeUi(
+                            labelRes = R.string.settings_permissions_status_manual_check,
+                            tone = AlwaysOnBadgeTone.Neutral,
+                        ),
+                    permissionsDescriptionRes = R.string.settings_permissions_always_on_desc,
+                    sheetFallbackDescriptionRes = R.string.settings_always_on_vpn_fallback_unsupported,
+                    showLiveStatusRows = false,
+                    isEngineOnly = false,
+                    lockdownConflict = lockdownConflict,
+                )
+            }
+        }
+
+        AlwaysOnVpnStatus.ServiceInactive -> {
+            if (!enableVpn) {
+                AlwaysOnVpnUiState(
+                    rowSubtitleRes = R.string.settings_always_on_vpn_subtitle_vpn_off,
+                    badge =
+                        AlwaysOnBadgeUi(
+                            labelRes = R.string.settings_always_on_vpn_status_vpn_off,
+                            tone = AlwaysOnBadgeTone.Neutral,
+                        ),
+                    permissionsDescriptionRes = R.string.settings_permissions_always_on_desc_vpn_off,
+                    sheetFallbackDescriptionRes = R.string.settings_always_on_vpn_fallback_vpn_off,
+                    showLiveStatusRows = false,
+                    isEngineOnly = true,
+                    lockdownConflict = lockdownConflict,
+                )
+            } else {
+                AlwaysOnVpnUiState(
+                    rowSubtitleRes = R.string.settings_always_on_vpn_subtitle_inactive,
+                    badge =
+                        AlwaysOnBadgeUi(
+                            labelRes = R.string.settings_always_on_vpn_status_vpn_stopped,
+                            tone = AlwaysOnBadgeTone.Neutral,
+                        ),
+                    permissionsDescriptionRes = R.string.settings_permissions_always_on_desc,
+                    sheetFallbackDescriptionRes = R.string.settings_always_on_vpn_fallback_inactive,
+                    showLiveStatusRows = false,
+                    isEngineOnly = false,
+                    lockdownConflict = lockdownConflict,
+                )
+            }
+        }
+
+        is AlwaysOnVpnStatus.Live -> {
+            when {
+                status.isAlwaysOn && status.isLockdownEnabled -> {
+                    AlwaysOnVpnUiState(
+                        rowSubtitleRes = R.string.settings_always_on_vpn_subtitle_active_lockdown,
+                        badge =
+                            AlwaysOnBadgeUi(
+                                labelRes = R.string.settings_always_on_vpn_status_lockdown,
+                                tone = AlwaysOnBadgeTone.Active,
+                            ),
+                        permissionsDescriptionRes = R.string.settings_permissions_always_on_desc_lockdown,
+                        sheetFallbackDescriptionRes = null,
+                        showLiveStatusRows = true,
+                        isEngineOnly = false,
+                        lockdownConflict = lockdownConflict,
+                    )
+                }
+
+                status.isAlwaysOn -> {
+                    AlwaysOnVpnUiState(
+                        rowSubtitleRes = R.string.settings_always_on_vpn_subtitle_active,
+                        badge =
+                            AlwaysOnBadgeUi(
+                                labelRes = R.string.settings_always_on_vpn_status_active,
+                                tone = AlwaysOnBadgeTone.Active,
+                            ),
+                        permissionsDescriptionRes = R.string.settings_permissions_always_on_desc_active,
+                        sheetFallbackDescriptionRes = null,
+                        showLiveStatusRows = true,
+                        isEngineOnly = false,
+                        lockdownConflict = lockdownConflict,
+                    )
+                }
+
+                else -> {
+                    AlwaysOnVpnUiState(
+                        rowSubtitleRes = R.string.settings_always_on_vpn_subtitle_off,
+                        badge =
+                            AlwaysOnBadgeUi(
+                                labelRes = R.string.settings_always_on_vpn_status_off,
+                                tone = AlwaysOnBadgeTone.Neutral,
+                            ),
+                        permissionsDescriptionRes = R.string.settings_permissions_always_on_desc,
+                        sheetFallbackDescriptionRes = null,
+                        showLiveStatusRows = true,
+                        isEngineOnly = false,
+                        lockdownConflict = lockdownConflict,
+                    )
+                }
+            }
+        }
+    }
+}
+
 @StringRes
-internal fun alwaysOnVpnRowSubtitleRes(status: AlwaysOnVpnStatus): Int =
-    when (status) {
-        AlwaysOnVpnStatus.UnsupportedApi -> {
-            R.string.settings_always_on_vpn_subtitle_unsupported
-        }
+internal fun alwaysOnVpnRowSubtitleRes(
+    status: AlwaysOnVpnStatus,
+    enableVpn: Boolean = true,
+): Int = resolveAlwaysOnVpnUiState(status = status, enableVpn = enableVpn).rowSubtitleRes
 
-        AlwaysOnVpnStatus.ServiceInactive -> {
-            R.string.settings_always_on_vpn_subtitle_inactive
-        }
-
-        is AlwaysOnVpnStatus.Live -> {
-            when {
-                status.isAlwaysOn && status.isLockdownEnabled -> {
-                    R.string.settings_always_on_vpn_subtitle_active_lockdown
-                }
-
-                status.isAlwaysOn -> {
-                    R.string.settings_always_on_vpn_subtitle_active
-                }
-
-                else -> {
-                    R.string.settings_always_on_vpn_subtitle_off
-                }
-            }
-        }
-    }
-
-internal fun resolveAlwaysOnVpnBadge(status: AlwaysOnVpnStatus): AlwaysOnBadgeUi =
-    when (status) {
-        AlwaysOnVpnStatus.UnsupportedApi -> {
-            AlwaysOnBadgeUi(
-                labelRes = R.string.settings_permissions_status_manual_check,
-                tone = AlwaysOnBadgeTone.Neutral,
-            )
-        }
-
-        AlwaysOnVpnStatus.ServiceInactive -> {
-            AlwaysOnBadgeUi(
-                labelRes = R.string.settings_always_on_vpn_status_vpn_stopped,
-                tone = AlwaysOnBadgeTone.Neutral,
-            )
-        }
-
-        is AlwaysOnVpnStatus.Live -> {
-            when {
-                status.isAlwaysOn && status.isLockdownEnabled -> {
-                    AlwaysOnBadgeUi(
-                        labelRes = R.string.settings_always_on_vpn_status_lockdown,
-                        tone = AlwaysOnBadgeTone.Active,
-                    )
-                }
-
-                status.isAlwaysOn -> {
-                    AlwaysOnBadgeUi(
-                        labelRes = R.string.settings_always_on_vpn_status_active,
-                        tone = AlwaysOnBadgeTone.Active,
-                    )
-                }
-
-                else -> {
-                    AlwaysOnBadgeUi(
-                        labelRes = R.string.settings_always_on_vpn_status_off,
-                        tone = AlwaysOnBadgeTone.Neutral,
-                    )
-                }
-            }
-        }
-    }
+internal fun resolveAlwaysOnVpnBadge(
+    status: AlwaysOnVpnStatus,
+    enableVpn: Boolean = true,
+): AlwaysOnBadgeUi = resolveAlwaysOnVpnUiState(status = status, enableVpn = enableVpn).badge
 
 @Composable
 internal fun AlwaysOnVpnBottomSheet(
     status: AlwaysOnVpnStatus,
+    enableVpn: Boolean = true,
+    autoTunnelEnabled: Boolean = false,
+    idleSleepEnabled: Boolean = false,
     onOpenVpnSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val statusColors = LocalStatusColors.current
+    val uiState =
+        resolveAlwaysOnVpnUiState(
+            status = status,
+            enableVpn = enableVpn,
+            autoTunnelEnabled = autoTunnelEnabled,
+            idleSleepEnabled = idleSleepEnabled,
+        )
     AppModalBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier =
@@ -2625,66 +2785,113 @@ internal fun AlwaysOnVpnBottomSheet(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                 tonalElevation = 0.dp,
             ) {
-                when (status) {
-                    is AlwaysOnVpnStatus.Live -> {
-                        Column(
-                            modifier =
-                                Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                if (uiState.showLiveStatusRows && status is AlwaysOnVpnStatus.Live) {
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp),
+                    ) {
+                        AlwaysOnStatusRow(
+                            label = stringResource(R.string.settings_always_on_vpn),
+                            active = status.isAlwaysOn,
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        )
+                        AlwaysOnStatusRow(
+                            label = stringResource(R.string.settings_always_on_vpn_lockdown_label),
+                            active = status.isLockdownEnabled,
+                        )
+                    }
+                } else {
+                    val fallbackTextRes =
+                        uiState.sheetFallbackDescriptionRes
+                            ?: R.string.settings_always_on_vpn_fallback_inactive
+                    Column(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            AlwaysOnStatusRow(
-                                label = stringResource(R.string.settings_always_on_vpn),
-                                active = status.isAlwaysOn,
+                            Text(
+                                text = stringResource(R.string.settings_always_on_vpn),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
                             )
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                            )
-                            AlwaysOnStatusRow(
-                                label = stringResource(R.string.settings_always_on_vpn_lockdown_label),
-                                active = status.isLockdownEnabled,
+                            PillBadge(
+                                text = stringResource(uiState.badge.labelRes),
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
+                        Text(
+                            text = stringResource(fallbackTextRes),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
+                }
+            }
 
-                    AlwaysOnVpnStatus.ServiceInactive,
-                    AlwaysOnVpnStatus.UnsupportedApi,
-                    -> {
-                        val fallbackBadge = resolveAlwaysOnVpnBadge(status)
-                        val fallbackTextRes =
-                            if (status == AlwaysOnVpnStatus.ServiceInactive) {
-                                R.string.settings_always_on_vpn_fallback_inactive
-                            } else {
-                                R.string.settings_always_on_vpn_fallback_unsupported
-                            }
-                        Column(
+            uiState.lockdownConflict?.let { conflict ->
+                val isError = conflict.severity == AlwaysOnConflictSeverity.Error
+                val containerColor =
+                    if (isError) {
+                        MaterialTheme.colorScheme.errorContainer
+                    } else {
+                        statusColors.warningContainer
+                    }
+                val contentColor =
+                    if (isError) {
+                        MaterialTheme.colorScheme.onErrorContainer
+                    } else {
+                        statusColors.onWarningContainer
+                    }
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = MaterialTheme.shapes.medium,
+                    color = containerColor,
+                    tonalElevation = 0.dp,
+                ) {
+                    Row(
+                        modifier =
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Warning,
+                            contentDescription = null,
+                            tint = contentColor,
                             modifier =
                                 Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    .padding(top = 2.dp)
+                                    .size(18.dp),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = stringResource(R.string.settings_always_on_vpn),
-                                    style = MaterialTheme.typography.titleMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                PillBadge(
-                                    text = stringResource(fallbackBadge.labelRes),
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    labelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
                             Text(
-                                text = stringResource(fallbackTextRes),
+                                text = stringResource(conflict.titleRes),
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = contentColor,
+                            )
+                            Text(
+                                text = stringResource(conflict.messageRes),
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = contentColor,
                             )
                         }
                     }
@@ -2835,6 +3042,9 @@ private fun AlwaysOnGuideStep(
 internal fun PermissionsBottomSheet(
     status: PermissionsStatus?,
     alwaysOnStatus: AlwaysOnVpnStatus = AlwaysOnVpnStatus.ServiceInactive,
+    enableVpn: Boolean = true,
+    autoTunnelEnabled: Boolean = false,
+    idleSleepEnabled: Boolean = false,
     errorMessage: String? = null,
     onOpenNotificationSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -3027,31 +3237,23 @@ internal fun PermissionsBottomSheet(
                     onActionClick = onOpenBatterySettings,
                 )
 
-                val alwaysOnBadge = resolveAlwaysOnVpnBadge(alwaysOnStatus)
-                val alwaysOnActive = alwaysOnBadge.tone == AlwaysOnBadgeTone.Active
-                val alwaysOnDescription =
-                    stringResource(
-                        when (alwaysOnStatus) {
-                            is AlwaysOnVpnStatus.Live if alwaysOnStatus.isAlwaysOn && alwaysOnStatus.isLockdownEnabled -> {
-                                R.string.settings_permissions_always_on_desc_lockdown
-                            }
-
-                            is AlwaysOnVpnStatus.Live if alwaysOnStatus.isAlwaysOn -> {
-                                R.string.settings_permissions_always_on_desc_active
-                            }
-
-                            else -> {
-                                R.string.settings_permissions_always_on_desc
-                            }
-                        },
+                val alwaysOnUi =
+                    resolveAlwaysOnVpnUiState(
+                        status = alwaysOnStatus,
+                        enableVpn = enableVpn,
+                        autoTunnelEnabled = autoTunnelEnabled,
+                        idleSleepEnabled = idleSleepEnabled,
                     )
+                val alwaysOnBadge = alwaysOnUi.badge
+                val alwaysOnActive = alwaysOnBadge.tone == AlwaysOnBadgeTone.Active
+                val alwaysOnDescription = stringResource(alwaysOnUi.permissionsDescriptionRes)
                 PermissionStatusCard(
                     icon = AppIcons.VerifiedUser,
                     iconTint =
-                        if (alwaysOnActive) {
-                            statusColors.success
-                        } else {
-                            MaterialTheme.colorScheme.primary
+                        when {
+                            alwaysOnActive -> statusColors.success
+                            alwaysOnUi.isEngineOnly -> MaterialTheme.colorScheme.onSurfaceVariant
+                            else -> MaterialTheme.colorScheme.primary
                         },
                     title = stringResource(R.string.settings_always_on_vpn),
                     description = alwaysOnDescription,
@@ -3070,7 +3272,7 @@ internal fun PermissionsBottomSheet(
                         },
                     actionLabel = stringResource(R.string.settings_permissions_always_on_action),
                     actionEnabled = true,
-                    isPrimaryAction = !alwaysOnActive,
+                    isPrimaryAction = !alwaysOnActive && !alwaysOnUi.isEngineOnly,
                     onActionClick = onOpenAlwaysOnGuide,
                 )
             }
