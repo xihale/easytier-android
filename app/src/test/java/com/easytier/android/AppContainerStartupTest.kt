@@ -537,9 +537,12 @@ class AppContainerStartupTest {
                 shadowOf(keyguardManager).setIsDeviceSecure(false)
                 coldCallbacks.forEach { it.onActivityStarted(coldActivity) }
                 assertFalse(coldApp.container.appLockManager.isLocked.value)
+                withTimeout(5_000) {
+                    baseApp.container.settingsRepository.settings
+                        .first { !it.appLockEnabled }
+                }
                 coldCallbacks.forEach { it.onActivityStopped(coldActivity) }
                 coldCallbacks.forEach { it.onActivityDestroyed(coldActivity) }
-
                 // Drain coldApp's pending auto-disable write (launched on Dispatchers.Default in part 2) before
                 // re-enabling, so the re-enable and part 3's fresh-repository boot-cache read observe enabled=true
                 // deterministically instead of racing the asynchronous write.
@@ -562,14 +565,14 @@ class AppContainerStartupTest {
                 preInitCallbacks.forEach { it.onActivityStopped(preInitActivity) }
                 preInitCallbacks.forEach { it.onActivityDestroyed(preInitActivity) }
             } finally {
+                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+                preInitApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
                 shadowOf(keyguardManager).setIsDeviceSecure(false)
                 baseApp.container.settingsRepository.setAppLockEnabled(false)
                 withTimeout(5_000) {
                     baseApp.container.settingsRepository.settings
                         .first { !it.appLockEnabled }
                 }
-                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
-                preInitApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
                 shadowOf(Looper.getMainLooper()).idle()
             }
         }
