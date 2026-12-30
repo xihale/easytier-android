@@ -127,7 +127,18 @@ COMPUTE_PATCHES_SCRIPT="$REPO_ROOT/.github/scripts/compute-patches-sha256.sh"
 VALID_SO_FILE="$TMP_ROOT/valid.so"
 MISSING_SYM_SO_FILE="$TMP_ROOT/missing_sym.so"
 cc -shared -fPIC -x c - -o "$VALID_SO_FILE" <<'C'
+int Java_com_easytier_jni_EasyTierJNI_setTunFd(void) { return 0; }
 int Java_com_easytier_jni_EasyTierJNI_refreshStunInfo(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_parseConfig(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_runNetworkInstance(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_startConfigServerClient(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_stopConfigServerClient(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_isConfigServerClientConnected(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_retainNetworkInstance(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_collectNetworkInfos(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_listInstances(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_callJsonRpc(void) { return 0; }
+int Java_com_easytier_jni_EasyTierJNI_getLastError(void) { return 0; }
 C
 cc -shared -fPIC -x c - -o "$MISSING_SYM_SO_FILE" <<'C'
 int Java_com_easytier_jni_EasyTierJNI_getLastError(void) { return 0; }
@@ -458,7 +469,7 @@ if [ "$ACTION_EXIT" -eq 0 ] || [ -e "$OUT_SO" ]; then
 fi
 echo "PASS [patches_sha256_mismatch]: rejected drifted patches directory (exit=$ACTION_EXIT)"
 
-# Case 10: Valid ELF .so with matching sha256 and patches_sha256 but missing Java_com_easytier_jni_EasyTierJNI_refreshStunInfo must fail closed
+# Case 10: Valid ELF .so with matching sha256 and patches_sha256 but missing required default JNI symbols must fail closed
 LOCK_MISSING_SYM="$TMP_ROOT/lock_missing_sym.json"
 cat > "$LOCK_MISSING_SYM" <<JSON
 {
@@ -508,7 +519,7 @@ if [ "$ACTION_EXIT" -eq 0 ] || [ -e "$OUT_SO" ]; then
   cat "$TMP_ROOT/c10.log"
   exit 1
 fi
-echo "PASS [missing_jni_symbol]: rejected .so lacking Java_com_easytier_jni_EasyTierJNI_refreshStunInfo (exit=$ACTION_EXIT)"
+echo "PASS [missing_jni_symbol]: rejected .so lacking required default JNI symbols (exit=$ACTION_EXIT)"
 
 # Case 11: Explicit ALLOW_PATCH_DRIFT=true escape hatch bypasses patches_sha256 mismatch while still verifying sha256 and JNI symbols
 cat > "$CONFIG_FILE" <<JSON

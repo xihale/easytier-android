@@ -2,7 +2,18 @@
 set -euo pipefail
 
 DEFAULT_REQUIRED_SYMBOLS=(
+  "Java_com_easytier_jni_EasyTierJNI_setTunFd"
   "Java_com_easytier_jni_EasyTierJNI_refreshStunInfo"
+  "Java_com_easytier_jni_EasyTierJNI_parseConfig"
+  "Java_com_easytier_jni_EasyTierJNI_runNetworkInstance"
+  "Java_com_easytier_jni_EasyTierJNI_startConfigServerClient"
+  "Java_com_easytier_jni_EasyTierJNI_stopConfigServerClient"
+  "Java_com_easytier_jni_EasyTierJNI_isConfigServerClientConnected"
+  "Java_com_easytier_jni_EasyTierJNI_retainNetworkInstance"
+  "Java_com_easytier_jni_EasyTierJNI_collectNetworkInfos"
+  "Java_com_easytier_jni_EasyTierJNI_listInstances"
+  "Java_com_easytier_jni_EasyTierJNI_callJsonRpc"
+  "Java_com_easytier_jni_EasyTierJNI_getLastError"
 )
 
 error() {

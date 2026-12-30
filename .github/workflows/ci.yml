@@ -91,6 +91,9 @@ jobs:
       - name: Test JNI lockfile PR script
         run: bash .github/scripts/test_update_jni_lockfile_pr.sh
 
+      - name: Test GitHub environments drift audit script
+        run: bash .github/scripts/test_check_github_environments.sh
+
       - name: Verify workflow action SHA pins
         run: bash .github/scripts/check_action_pins.sh
 
@@ -298,7 +301,6 @@ jobs:
         uses: ./.github/actions/fetch-jni
         with:
           allow-patch-drift: 'true'
-          required-symbols: 'Java_com_easytier_jni_EasyTierJNI_refreshStunInfo'
 
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug

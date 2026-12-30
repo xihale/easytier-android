@@ -88,12 +88,12 @@ if [ -n "$staged_action_pin_files" ]; then
     fi
 fi
 
-staged_fetch_jni_files="$(git diff --cached --name-only --diff-filter=ACMRD -- .github/actions/fetch-jni/ .github/scripts/compute-patches-sha256.sh || true)"
+staged_fetch_jni_files="$(git diff --cached --name-only --diff-filter=ACMRD -- .github/actions/fetch-jni/ .github/scripts/compute-patches-sha256.sh .github/scripts/verify-jni-symbols.sh || true)"
 
 if [ -n "$staged_fetch_jni_files" ]; then
-    unstaged_fetch_jni_files="$(git status --porcelain -- .github/actions/fetch-jni/ .github/scripts/compute-patches-sha256.sh | awk 'substr($0, 2, 1) != " " { print }' || true)"
+    unstaged_fetch_jni_files="$(git status --porcelain -- .github/actions/fetch-jni/ .github/scripts/compute-patches-sha256.sh .github/scripts/verify-jni-symbols.sh | awk 'substr($0, 2, 1) != " " { print }' || true)"
     if [ -n "$unstaged_fetch_jni_files" ]; then
-        echo "Warning: unstaged or untracked changes detected under .github/actions/fetch-jni/ or .github/scripts/compute-patches-sha256.sh:" >&2
+        echo "Warning: unstaged or untracked changes detected under .github/actions/fetch-jni/, .github/scripts/compute-patches-sha256.sh, or .github/scripts/verify-jni-symbols.sh:" >&2
         printf '%s\n' "$unstaged_fetch_jni_files" >&2
         echo "Note: test_fetch_jni.sh runs against the working tree, not the Git index." >&2
     fi
@@ -101,7 +101,7 @@ if [ -n "$staged_fetch_jni_files" ]; then
     if ! bash .github/actions/fetch-jni/test_fetch_jni.sh; then
         echo "" >&2
         echo "Commit rejected: fetch-jni regression tests failed." >&2
-        echo "Fix the failing checks in .github/actions/fetch-jni/ or .github/scripts/compute-patches-sha256.sh, re-stage your changes, and commit again." >&2
+        echo "Fix the failing checks in .github/actions/fetch-jni/, .github/scripts/compute-patches-sha256.sh, or .github/scripts/verify-jni-symbols.sh, re-stage your changes, and commit again." >&2
         exit 1
     fi
 fi
@@ -183,6 +183,15 @@ run_staged_script_test "patch verification" ".github/scripts/test_verify_patches
 run_staged_script_test "JNI tag immutability" ".github/scripts/test_check_jni_tag_immutable.sh" \
     .github/scripts/check_jni_tag_immutable.sh .github/scripts/test_check_jni_tag_immutable.sh .github/workflows/jni-build.yml
 
+run_staged_script_test "JNI symbol verification" ".github/scripts/test_verify_jni_symbols.sh" \
+    .github/scripts/verify-jni-symbols.sh .github/scripts/test_verify_jni_symbols.sh
+
+run_staged_script_test "JNI lockfile PR" ".github/scripts/test_update_jni_lockfile_pr.sh" \
+    .github/scripts/update_jni_lockfile_pr.sh .github/scripts/test_update_jni_lockfile_pr.sh .githooks/commit-msg
+
+run_staged_script_test "GitHub environments audit" ".github/scripts/test_check_github_environments.sh" \
+    .github/scripts/check_github_environments.sh .github/scripts/test_check_github_environments.sh
+
 run_staged_script_test "patches SHA-256" ".github/scripts/test_compute_patches_sha256.sh" \
     .github/scripts/compute-patches-sha256.sh .github/scripts/test_compute_patches_sha256.sh .github/workflows/jni-build.yml
 
@@ -233,11 +242,19 @@ if [ -n "$staged_workflow_files" ]; then
 fi
 
 staged_kotlin_files="$(git diff --cached --name-only --diff-filter=ACMR | grep -E '\.(kt|kts)$' || true)"
+staged_app_version_files="$(git diff --cached --name-only --diff-filter=ACMR -- app/build.gradle.kts || true)"
 staged_localization_files="$(git diff --cached --name-only --diff-filter=ACMRD | grep -E '^app/src/main/(res/values[^/]*/strings\.xml|java/com/easytier/android/ui/.*\.kt)$' || true)"
 
 set --
 if [ -n "$staged_kotlin_files" ]; then
     set -- spotlessCheck
+fi
+if [ -n "$staged_app_version_files" ]; then
+    if [ "$#" -gt 0 ]; then
+        set -- "$@" :app:verifyAppVersion
+    else
+        set -- :app:verifyAppVersion
+    fi
 fi
 if [ -n "$staged_localization_files" ]; then
     if [ "$#" -gt 0 ]; then
@@ -274,12 +291,15 @@ if [ "$#" -gt 0 ]; then
     echo "Running ./gradlew $* for staged changes..."
     if ! ./gradlew "$@"; then
         echo "" >&2
-        if [ -n "$staged_kotlin_files" ] && [ -n "$staged_localization_files" ]; then
-            echo "Commit rejected: Spotless formatting or localization verification failed." >&2
-            echo "Run './gradlew spotlessApply' for formatting issues or fix localization violations, re-stage your changes, and commit again." >&2
+        if [ "$#" -gt 1 ]; then
+            echo "Commit rejected: Gradle checks ($*) failed." >&2
+            echo "Fix the reported formatting or verification failures (run './gradlew spotlessApply' for Spotless issues), re-stage your changes, and commit again." >&2
         elif [ -n "$staged_kotlin_files" ]; then
             echo "Commit rejected: Kotlin/Gradle formatting violations detected by Spotless." >&2
             echo "Run './gradlew spotlessApply', re-stage your changes, and commit again." >&2
+        elif [ -n "$staged_app_version_files" ]; then
+            echo "Commit rejected: app version verification failed." >&2
+            echo "Fix the version calculation issues reported by ':app:verifyAppVersion', re-stage your changes, and commit again." >&2
         else
             echo "Commit rejected: localization verification failed." >&2
             echo "Fix the string resource or hardcoded UI text violations reported by ':app:verifyLocalization', re-stage your changes, and commit again." >&2
