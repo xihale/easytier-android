@@ -11,6 +11,7 @@ import android.service.quicksettings.TileService
 import android.widget.Toast
 import androidx.activity.BackEventCompat
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.annotation.VisibleForTesting
@@ -49,6 +50,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +67,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.core.content.IntentCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.ViewModel
@@ -110,6 +115,7 @@ import com.easytier.android.ui.screens.toml.TomlIoMode
 import com.easytier.android.ui.screens.toml.TomlIoScreen
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.LocalGlobalSecureWindowEnabled
 import com.easytier.android.util.SecureWindowController
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -166,8 +172,9 @@ class MainActivity : FragmentActivity() {
                     hasUnlockedInComposition = true
                 }
             }
+            val globalSecureWindowEnabled = screenProtectionEnabled || isLocked
             GlobalSecureWindowEffect(
-                enabled = screenProtectionEnabled || isLocked,
+                enabled = globalSecureWindowEnabled,
                 token = globalSecureWindowToken,
             )
             val dark =
@@ -184,31 +191,35 @@ class MainActivity : FragmentActivity() {
                     navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT) { dark },
                 )
             }
-            EasyTierTheme(darkTheme = dark) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    if (!isLocked || hasUnlockedInComposition) {
-                        Box(
-                            modifier =
-                                Modifier
-                                    .fillMaxSize()
-                                    .alpha(if (isLocked) 0f else 1f)
-                                    .semantics {
-                                        if (isLocked) {
-                                            hideFromAccessibility()
-                                        }
-                                    },
-                        ) {
-                            EasyTierAppNavHost(
-                                container = container,
-                                exportDraftHolder = exportDraftHolder,
-                                isLocked = isLocked,
+            CompositionLocalProvider(
+                LocalGlobalSecureWindowEnabled provides globalSecureWindowEnabled,
+            ) {
+                EasyTierTheme(darkTheme = dark) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        if (!isLocked || hasUnlockedInComposition) {
+                            Box(
+                                modifier =
+                                    Modifier
+                                        .fillMaxSize()
+                                        .alpha(if (isLocked) 0f else 1f)
+                                        .semantics {
+                                            if (isLocked) {
+                                                hideFromAccessibility()
+                                            }
+                                        },
+                            ) {
+                                EasyTierAppNavHost(
+                                    container = container,
+                                    exportDraftHolder = exportDraftHolder,
+                                    isLocked = isLocked,
+                                )
+                            }
+                        }
+                        if (isLocked) {
+                            AppLockGateDialog(
+                                onUnlockSuccess = { container.appLockManager.onUnlocked() },
                             )
                         }
-                    }
-                    if (isLocked) {
-                        AppLockGateScreen(
-                            onUnlockSuccess = { container.appLockManager.onUnlocked() },
-                        )
                     }
                 }
             }
@@ -295,6 +306,31 @@ internal const val AUTO_TUNNEL_SETTINGS_ROUTE = "settings/auto_tunnel"
 internal const val SECURITY_SETTINGS_ROUTE = "settings/security"
 internal const val DIAGNOSTIC_LOGS_ROUTE = "settings/logs"
 internal const val ACTION_OPEN_DIAGNOSTIC_LOGS = "com.easytier.android.internal.OPEN_DIAGNOSTIC_LOGS"
+
+@Composable
+internal fun AppLockGateDialog(
+    onUnlockSuccess: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activity = LocalActivity.current
+    Dialog(
+        onDismissRequest = { activity?.moveTaskToBack(true) },
+        properties =
+            DialogProperties(
+                dismissOnBackPress = false,
+                dismissOnClickOutside = false,
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false,
+                securePolicy = SecureFlagPolicy.SecureOn,
+            ),
+    ) {
+        GlobalSecureWindowEffect(enabled = true)
+        AppLockGateScreen(
+            onUnlockSuccess = onUnlockSuccess,
+            modifier = modifier,
+        )
+    }
+}
 
 internal fun resolveTilePreferencesRoute(intent: Intent?): String? {
     if (intent == null) return null
