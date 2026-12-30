@@ -108,6 +108,8 @@ import com.easytier.android.ui.components.appSwitchColors
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
+import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
@@ -1430,8 +1432,9 @@ private fun WifiMappingDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
     ) {
+        GlobalSecureWindowEffect()
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -1577,8 +1580,9 @@ private fun TransportTargetPickerDialog(
 ) {
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
     ) {
+        GlobalSecureWindowEffect()
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -2163,8 +2167,9 @@ private fun AddTrustedWifiDialog(
 
     Dialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
     ) {
+        GlobalSecureWindowEffect()
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,

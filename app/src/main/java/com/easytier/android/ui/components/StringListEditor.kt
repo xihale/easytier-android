@@ -52,6 +52,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogProperties
 import com.easytier.android.R
+import com.easytier.android.util.GlobalSecureWindowEffect
+import com.easytier.android.util.withGlobalSecurePolicy
 
 private val SCHEME_PREFIX_REGEX = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*://")
 
@@ -332,11 +334,12 @@ fun ListItemEditDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = properties,
+        properties = properties.withGlobalSecurePolicy(),
         shape = shape,
         containerColor = containerColor,
         tonalElevation = tonalElevation,
         title = {
+            GlobalSecureWindowEffect()
             if (titleStyle != null) {
                 Text(text = title, style = titleStyle)
             } else {

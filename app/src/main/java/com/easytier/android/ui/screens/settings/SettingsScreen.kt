@@ -94,6 +94,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.net.toUri
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -152,7 +153,9 @@ import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.BackgroundPermission
 import com.easytier.android.util.BatteryExemptionStatus
 import com.easytier.android.util.Format
+import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.SettingsLaunchResult
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -2136,10 +2139,14 @@ internal fun BatteryOptimizationDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties().withGlobalSecurePolicy(),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 0.dp,
         shape = MaterialTheme.shapes.large,
-        title = { Text(stringResource(R.string.settings_battery_title)) },
+        title = {
+            GlobalSecureWindowEffect()
+            Text(stringResource(R.string.settings_battery_title))
+        },
         text = { Text(stringResource(R.string.settings_battery_body)) },
         confirmButton = {
             TextButton(onClick = onTurnOn) {
@@ -2233,10 +2240,14 @@ private fun InAppUpdateDialog(
         onDismissRequest = {
             if (activeDownload != null) onBackground() else onDismiss()
         },
+        properties = DialogProperties().withGlobalSecurePolicy(),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
         tonalElevation = 0.dp,
         shape = MaterialTheme.shapes.large,
-        title = { Text(stringResource(R.string.update_new_version_title, info.version)) },
+        title = {
+            GlobalSecureWindowEffect()
+            Text(stringResource(R.string.update_new_version_title, info.version))
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Box(

@@ -173,9 +173,11 @@ import com.easytier.android.ui.screens.toml.localConfigImportErrorMessage
 import com.easytier.android.ui.screens.toml.suggestUniqueNetworkName
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.Format
+import com.easytier.android.util.GlobalSecureWindowEffect
 import com.easytier.android.util.hasCameraHardware
 import com.easytier.android.util.launchOpenDocumentSafely
 import com.easytier.android.util.rememberIsTelevisionDevice
+import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -1144,10 +1146,12 @@ internal fun DeleteNetworkConfirmDialog(
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties().withGlobalSecurePolicy(),
         shape = MaterialTheme.shapes.large,
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         title = {
+            GlobalSecureWindowEffect()
             Text(
                 text = stringResource(R.string.networks_delete_title),
                 style = MaterialTheme.typography.titleMedium,
@@ -1205,7 +1209,7 @@ internal fun BulkDeleteNetworksConfirmDialog(
     val hasActive = activeCount > 0
     AlertDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
+        properties = DialogProperties(usePlatformDefaultWidth = false).withGlobalSecurePolicy(),
         modifier =
             Modifier
                 .padding(horizontal = 24.dp)
@@ -1215,6 +1219,7 @@ internal fun BulkDeleteNetworksConfirmDialog(
         containerColor = MaterialTheme.colorScheme.surface,
         tonalElevation = 0.dp,
         title = {
+            GlobalSecureWindowEffect()
             Text(
                 text = stringResource(R.string.networks_delete_bulk_title),
                 style = MaterialTheme.typography.titleMedium,
