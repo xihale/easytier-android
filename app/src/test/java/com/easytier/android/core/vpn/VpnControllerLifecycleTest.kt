@@ -31,6 +31,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 class VpnControllerLifecycleTest {
     private data class IpcEvent(
@@ -1747,6 +1748,111 @@ class VpnControllerLifecycleTest {
                 if (!allowWatchdogFail.isCompleted) allowWatchdogFail.complete(Unit)
                 controller2.shutdown()
                 engine2.shutdown()
+            }
+        }
+
+    @Test
+    fun `reconnectRunningNetworks returns typed outcomes for inactive, no-running, in-flight, reconnected, sleeping, and failed`() =
+        runBlocking {
+            val net = sampleNetwork("mesh-reconnect")
+            val onlineState = MutableStateFlow(false)
+            val elapsedMs = AtomicLong(1_000L)
+            val engine =
+                EasyTierEngine(
+                    appContext = null,
+                    nativeBridge = FakeNativeEngineBridge(),
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedMs.get() },
+                )
+            val startEntered = CompletableDeferred<Unit>()
+            val allowStartProceed = CompletableDeferred<Unit>()
+            val blockNextStart = AtomicBoolean(false)
+            val failNextStart = AtomicBoolean(false)
+            val sleepMonitor = FakeScreenSleepMonitor(initialStarted = true)
+            val platform =
+                FakePlatformBridge(
+                    elapsedMs = elapsedMs,
+                    stringFormatter = { resId, _ -> "res_$resId" },
+                )
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource =
+                        FakeSettingsSource(
+                            state =
+                                MutableStateFlow(
+                                    AppSettings(enableVpn = false, autoStartOnBoot = true, idleSleepMinutes = 1),
+                                ),
+                        ),
+                    networksSource = FakeNetworksSource(state = MutableStateFlow(listOf(net))),
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> FakeConnectivityMonitor(onlineState = onlineState) },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    startEngineBatch = { entries ->
+                        if (blockNextStart.compareAndSet(true, false)) {
+                            startEntered.complete(Unit)
+                            allowStartProceed.await()
+                        }
+                        if (failNextStart.get()) {
+                            entries.associate { (network, _) ->
+                                network.id to Result.failure(IllegalStateException("forced restart failure"))
+                            }
+                        } else {
+                            engine.startBatch(entries)
+                        }
+                    },
+                )
+
+            try {
+                // 1. Stopped / inactive -> SkippedInactiveOrSleeping
+                assertEquals(ReconnectOutcome.SkippedInactiveOrSleeping, controller.reconnectRunningNetworks())
+
+                // 2. Active service with no running networks (persistent offline waiting) -> NoRunningNetworks
+                assertTrue(controller.recoverFromSystemRestart(isAlwaysOnVpn = true))
+                assertTrue(controller.serviceRunning.value)
+                assertEquals(ReconnectOutcome.NoRunningNetworks, controller.reconnectRunningNetworks())
+
+                // Bring network online and start instance
+                onlineState.value = true
+                assertTrue(controller.startServiceAndAwait(listOf(net)).isSuccess)
+                withTimeout(2_000L) {
+                    while (controller.lifecycleState.value != ServiceLifecycleState.Running) {
+                        delay(10L)
+                    }
+                }
+
+                // 3. Concurrent reconnect while first is in flight -> AlreadyInFlight, first -> Reconnected
+                blockNextStart.set(true)
+                val firstReconnect = async { controller.reconnectRunningNetworks() }
+                withTimeout(2_000L) { startEntered.await() }
+                assertEquals(ReconnectOutcome.AlreadyInFlight, controller.reconnectRunningNetworks())
+                allowStartProceed.complete(Unit)
+                assertEquals(ReconnectOutcome.Reconnected, withTimeout(2_000L) { firstReconnect.await() })
+
+                // 4. Sleeping -> SkippedInactiveOrSleeping
+                sleepMonitor.screenInteractive = false
+                elapsedMs.set(1_000L + 120_000L)
+                controller.enterSleep()
+                assertTrue(controller.isSleeping.value)
+                assertEquals(ReconnectOutcome.SkippedInactiveOrSleeping, controller.reconnectRunningNetworks())
+                sleepMonitor.screenInteractive = true
+                controller.exitSleep()
+                withTimeout(2_000L) {
+                    while (controller.isSleeping.value || controller.lifecycleState.value != ServiceLifecycleState.Running) {
+                        delay(10L)
+                    }
+                }
+
+                // 5. All restarts fail (startedCount == 0 and runningConfigs empty) -> Failed
+                failNextStart.set(true)
+                assertEquals(ReconnectOutcome.Failed, controller.reconnectRunningNetworks())
+                assertTrue(controller.serviceRunning.value)
+                assertEquals(ServiceLifecycleState.Starting, controller.lifecycleState.value)
+            } finally {
+                if (!allowStartProceed.isCompleted) allowStartProceed.complete(Unit)
+                controller.shutdown()
+                engine.shutdown()
             }
         }
 
