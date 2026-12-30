@@ -64,6 +64,9 @@ jobs:
       - name: Test action pin check script
         run: bash .github/scripts/test_check_action_pins.sh
 
+      - name: Test workflow timeout check script
+        run: bash .github/scripts/test_check_workflow_timeouts.sh
+
       - name: Test release tag check script
         run: bash .github/scripts/test_check_release_tag.sh
 
@@ -82,6 +85,9 @@ jobs:
       - name: Test patch verification script
         run: bash .github/scripts/test_verify_patches.sh
 
+      - name: Test patches SHA-256 script
+        run: bash .github/scripts/test_compute_patches_sha256.sh
+
       - name: Test JNI symbol verification script
         run: bash .github/scripts/test_verify_jni_symbols.sh
 
@@ -93,6 +99,9 @@ jobs:
 
       - name: Verify workflow action SHA pins
         run: bash .github/scripts/check_action_pins.sh
+
+      - name: Verify workflow job timeouts
+        run: bash .github/scripts/check_workflow_timeouts.sh
 
       - name: Lint shell scripts with shellcheck
         run: |

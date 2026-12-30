@@ -6,6 +6,8 @@ TARGET_LOCKFILE="${TARGET_LOCKFILE:-.github/actions/fetch-jni/jni-lock.json}"
 BASE_BRANCH="${BASE_BRANCH:-main}"
 BRANCH_PREFIX="${BRANCH_PREFIX:-automation/jni-lock-}"
 EXPECTED_JNI_TAG="${JNI_TAG:-}"
+UPSTREAM_FULL_SHA="${UPSTREAM_FULL_SHA:-}"
+UPSTREAM_REF_FILE="${UPSTREAM_REF_FILE:-patches/UPSTREAM_REF}"
 GIT_AUTHOR_NAME="${GIT_AUTHOR_NAME:-github-actions[bot]}"
 GIT_AUTHOR_EMAIL="${GIT_AUTHOR_EMAIL:-41898282+github-actions[bot]@users.noreply.github.com}"
 GIT_COMMITTER_NAME="${GIT_COMMITTER_NAME:-$GIT_AUTHOR_NAME}"
@@ -98,6 +100,15 @@ PR_BODY="$(printf "Automated lockfile update after publishing JNI release \`%s\`
   "$TAG" "$TARGET_LOCKFILE" "$TAG" "$PATCHES_SHA256")"
 if [ -n "${GITHUB_SERVER_URL:-}" ] && [ -n "${GITHUB_REPOSITORY:-}" ] && [ -n "${GITHUB_RUN_ID:-}" ]; then
   PR_BODY="${PR_BODY}"$'\n'"- Workflow run: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+fi
+if [ -n "$UPSTREAM_FULL_SHA" ]; then
+  PINNED_UPSTREAM_REF=""
+  if [ -f "$UPSTREAM_REF_FILE" ]; then
+    PINNED_UPSTREAM_REF="$(tr -d '[:space:]' < "$UPSTREAM_REF_FILE")"
+  fi
+  if [ "$UPSTREAM_FULL_SHA" != "$PINNED_UPSTREAM_REF" ]; then
+    PR_BODY="${PR_BODY}"$'\n\n'"Warning: This JNI build used an overridden upstream commit (\`${UPSTREAM_FULL_SHA}\`) that differs from \`${UPSTREAM_REF_FILE}\` (\`${PINNED_UPSTREAM_REF:-<missing>}\`). \`patches/UPSTREAM_REF\` must be updated before release so \`fetch-jni\` drift verification passes."
+  fi
 fi
 
 EXISTING_PR="$(gh pr list --base "$BASE_BRANCH" --head "$BRANCH_NAME" --state open --json number --jq '.[0].number // empty')"
