@@ -130,7 +130,7 @@ class UpdateSecurityTest {
               "assets": []
             }
             """.trimIndent()
-        assertEquals(UpdateCheckResult.Error, parseReleaseResponse(badHttpJson, "0.2.0"))
+        assertEquals(UpdateCheckResult.Error, parseReleaseResponseWithVersion(badHttpJson, "0.2.0").result)
 
         val badHostJson =
             """
@@ -141,7 +141,7 @@ class UpdateSecurityTest {
               "assets": []
             }
             """.trimIndent()
-        assertEquals(UpdateCheckResult.Error, parseReleaseResponse(badHostJson, "0.2.0"))
+        assertEquals(UpdateCheckResult.Error, parseReleaseResponseWithVersion(badHostJson, "0.2.0").result)
     }
 
     @Test
@@ -168,7 +168,7 @@ class UpdateSecurityTest {
               ]
             }
             """.trimIndent()
-        val result = parseReleaseResponse(json, "0.2.0") as UpdateCheckResult.Newer
+        val result = parseReleaseResponseWithVersion(json, "0.2.0").result as UpdateCheckResult.Newer
         assertEquals("0.3.0", result.info.version)
         assertEquals(expectedHash, result.info.apkSha256)
         assertEquals(

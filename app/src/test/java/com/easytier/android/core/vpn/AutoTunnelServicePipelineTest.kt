@@ -5,6 +5,8 @@ import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -219,7 +221,10 @@ class AutoTunnelServicePipelineTest {
             val receivedConfigs = mutableListOf<AutoTunnelConfig>()
             val job =
                 launch {
-                    settingsFlow.distinctAutoTunnelConfig().collect { receivedConfigs.add(it) }
+                    settingsFlow
+                        .map { AutoTunnelConfig.fromAppSettings(it) }
+                        .distinctUntilChanged()
+                        .collect { receivedConfigs.add(it) }
                 }
             runCurrent()
             assertEquals(1, receivedConfigs.size)
