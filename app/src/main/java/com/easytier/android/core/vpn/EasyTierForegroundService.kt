@@ -10,11 +10,13 @@ import androidx.core.app.NotificationCompat
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.util.runIgnoringExceptions
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.lang.ref.WeakReference
 import java.util.concurrent.atomic.AtomicReference
@@ -40,6 +42,15 @@ class EasyTierForegroundService : Service() {
 
     @Volatile
     private var inForeground = false
+
+    @Volatile
+    private var reconnectingNotificationVisible = false
+
+    internal var vpnControllerProvider: () -> VpnController? = {
+        runCatching { EasyTierApp.get().container.vpnController }.getOrNull()
+    }
+
+    internal var reconnectRunner: (suspend (VpnController?) -> ReconnectOutcome)? = null
 
     private val notificationPendingIntents by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         OngoingNotificationPendingIntents.create(
@@ -83,20 +94,35 @@ class EasyTierForegroundService : Service() {
 
             ACTION_RECONNECT -> {
                 Log.i(TAG, "收到通知栏重连指令")
+                if (reconnectJob?.isActive == true) {
+                    enterForeground(
+                        text = getString(R.string.vpn_state_reconnecting),
+                        isReconnecting = true,
+                    )
+                    return START_STICKY
+                }
                 stopped = false
                 recoveryJob?.cancel()
-                enterForeground(getString(R.string.vpn_state_reconnecting))
-                reconnectJob?.cancel()
+                enterForeground(
+                    text = getString(R.string.vpn_state_reconnecting),
+                    isReconnecting = true,
+                )
                 reconnectJob =
                     scope.launch {
-                        runCatching {
-                            EasyTierApp
-                                .get()
-                                .container.vpnController
-                                .reconnectRunningNetworks()
-                        }.onFailure { err ->
-                            Log.w(TAG, "通知栏重连失败: ${err.message}", err)
-                        }
+                        val controller = vpnControllerProvider()
+                        val result = runCatching { executeReconnect(controller) }
+                        if (stopped || !isActive) return@launch
+                        result
+                            .onSuccess { outcome ->
+                                handleReconnectOutcome(
+                                    outcome = outcome,
+                                    controller = controller,
+                                )
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                Log.w(TAG, "通知栏重连失败: ${err.message}", err)
+                                handleReconnectFailure(controller)
+                            }
                     }
                 return START_STICKY
             }
@@ -175,10 +201,92 @@ class EasyTierForegroundService : Service() {
         return START_STICKY
     }
 
+    private suspend fun executeReconnect(controller: VpnController?): ReconnectOutcome {
+        val override = reconnectRunner
+        if (override != null) {
+            return override(controller)
+        }
+        return (controller ?: EasyTierApp.get().container.vpnController).reconnectRunningNetworks()
+    }
+
+    private fun handleReconnectOutcome(
+        outcome: ReconnectOutcome,
+        controller: VpnController?,
+    ) {
+        when (outcome) {
+            ReconnectOutcome.Reconnected,
+            ReconnectOutcome.AlreadyInFlight,
+            -> {
+                if (reconnectingNotificationVisible) {
+                    restoreNotificationFromController(controller)
+                }
+            }
+
+            ReconnectOutcome.SkippedInactiveOrSleeping,
+            ReconnectOutcome.NoRunningNetworks,
+            -> {
+                restoreNotificationFromController(controller)
+            }
+
+            ReconnectOutcome.Failed -> {
+                handleReconnectFailure(controller)
+            }
+        }
+    }
+
+    private fun handleReconnectFailure(controller: VpnController?) {
+        if (controller != null && !controller.serviceRunning.value) {
+            stopped = true
+            inForeground = false
+            reconnectingNotificationVisible = false
+            stopSelf()
+            return
+        }
+        enterForeground(
+            text = getString(R.string.vpn_state_reconnect_failed),
+            includeReconnectAction = true,
+        )
+    }
+
+    private fun restoreNotificationFromController(controller: VpnController?) {
+        if (controller == null) {
+            enterForeground(
+                text = getString(R.string.vpn_state_starting),
+                includeReconnectAction = true,
+            )
+            return
+        }
+        if (!controller.serviceRunning.value) {
+            stopped = true
+            inForeground = false
+            reconnectingNotificationVisible = false
+            stopSelf()
+            return
+        }
+        if (controller.isSleeping.value) {
+            enterForeground(getString(controller.currentSleepNotificationTextRes()))
+            return
+        }
+        val sessionStartMs = controller.currentSessionStartWallClockMs()
+        if (controller.lifecycleState.value == ServiceLifecycleState.Running || sessionStartMs != null) {
+            enterForeground(
+                text = controller.currentNoTunNotificationText(),
+                sessionStartWallClockMs = sessionStartMs,
+                includeReconnectAction = true,
+            )
+        } else {
+            enterForeground(
+                text = getString(R.string.vpn_state_starting),
+                includeReconnectAction = true,
+            )
+        }
+    }
+
     private fun enterForeground(
         text: String,
         sessionStartWallClockMs: Long? = null,
         includeReconnectAction: Boolean = false,
+        isReconnecting: Boolean = false,
     ) {
         val entered =
             safeStartForeground(
@@ -195,6 +303,7 @@ class EasyTierForegroundService : Service() {
                     ),
                 logTag = TAG,
             )
+        reconnectingNotificationVisible = isReconnecting
         if (entered && !stopped) {
             inForeground = true
         }
@@ -221,7 +330,11 @@ class EasyTierForegroundService : Service() {
             notificationId = NOTIFICATION_ID,
             notification = notification,
             logTag = TAG,
-        )
+        ).also { posted ->
+            if (posted) {
+                reconnectingNotificationVisible = false
+            }
+        }
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {

@@ -1062,6 +1062,7 @@
     <string name="vpn_channel_desc">EasyTier network service status</string>
     <string name="vpn_state_starting">Starting</string>
     <string name="vpn_state_reconnecting">Reconnecting</string>
+    <string name="vpn_state_reconnect_failed">Reconnect failed, tap to retry</string>
     <string name="vpn_state_stopping">Stopping</string>
     <string name="vpn_state_running">Running · %1$s</string>
     <string name="vpn_state_running_exit_node">Running · %1$s · Exit node: %2$s</string>

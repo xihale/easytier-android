@@ -97,6 +97,15 @@ class EasyTierVpnService : VpnService() {
     @Volatile
     private var inForeground = false
 
+    @Volatile
+    private var reconnectingNotificationVisible = false
+
+    internal var vpnControllerProvider: () -> VpnController? = {
+        runCatching { EasyTierApp.get().container.vpnController }.getOrNull()
+    }
+
+    internal var reconnectRunner: (suspend (VpnController?) -> ReconnectOutcome)? = null
+
     private val notificationPendingIntents by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         OngoingNotificationPendingIntents.create(
             context = this,
@@ -146,22 +155,43 @@ class EasyTierVpnService : VpnService() {
 
             ACTION_RECONNECT -> {
                 Log.i(TAG, "收到通知栏重连指令")
+                if (reconnectJob?.isActive == true) {
+                    enterForeground(
+                        text = getString(R.string.vpn_state_reconnecting),
+                        isReconnecting = true,
+                    )
+                    return START_STICKY
+                }
+                var previousSessionStartMs: Long? = null
+                var previousTrafficSummary: String? = null
                 synchronized(fdLock) {
+                    previousSessionStartMs = appliedSessionStartMs
+                    previousTrafficSummary = appliedTrafficSummary
                     appliedSessionStartMs = null
                     appliedTrafficSummary = null
                 }
-                enterForeground(getString(R.string.vpn_state_reconnecting))
-                reconnectJob?.cancel()
+                enterForeground(
+                    text = getString(R.string.vpn_state_reconnecting),
+                    isReconnecting = true,
+                )
                 reconnectJob =
                     scope.launch {
-                        runCatching {
-                            EasyTierApp
-                                .get()
-                                .container.vpnController
-                                .reconnectRunningNetworks()
-                        }.onFailure { err ->
-                            Log.w(TAG, "通知栏重连失败: ${err.message}", err)
-                        }
+                        val controller = vpnControllerProvider()
+                        val result = runCatching { executeReconnect(controller) }
+                        if (stopped || !isActive) return@launch
+                        result
+                            .onSuccess { outcome ->
+                                handleReconnectOutcome(
+                                    outcome = outcome,
+                                    controller = controller,
+                                    previousSessionStartMs = previousSessionStartMs,
+                                    previousTrafficSummary = previousTrafficSummary,
+                                )
+                            }.onFailure { err ->
+                                if (err is CancellationException) throw err
+                                Log.w(TAG, "通知栏重连失败: ${err.message}", err)
+                                handleReconnectFailure(controller)
+                            }
                     }
                 return START_STICKY
             }
@@ -448,10 +478,154 @@ class EasyTierVpnService : VpnService() {
         return START_STICKY
     }
 
+    private suspend fun executeReconnect(controller: VpnController?): ReconnectOutcome {
+        val override = reconnectRunner
+        if (override != null) {
+            return override(controller)
+        }
+        return (controller ?: EasyTierApp.get().container.vpnController).reconnectRunningNetworks()
+    }
+
+    private suspend fun handleReconnectOutcome(
+        outcome: ReconnectOutcome,
+        controller: VpnController?,
+        previousSessionStartMs: Long?,
+        previousTrafficSummary: String?,
+    ) {
+        when (outcome) {
+            ReconnectOutcome.Reconnected -> {
+                if (reconnectingNotificationVisible) {
+                    restoreNotificationAfterReconnect(
+                        controller = controller,
+                        previousSessionStartMs = null,
+                        previousTrafficSummary = null,
+                    )
+                }
+            }
+
+            ReconnectOutcome.AlreadyInFlight -> {
+                if (reconnectingNotificationVisible) {
+                    restoreNotificationAfterReconnect(
+                        controller = controller,
+                        previousSessionStartMs = previousSessionStartMs,
+                        previousTrafficSummary = previousTrafficSummary,
+                    )
+                }
+            }
+
+            ReconnectOutcome.SkippedInactiveOrSleeping -> {
+                if (controller != null && !controller.serviceRunning.value) {
+                    stopVpn()
+                    stopSelf()
+                } else if (controller != null && controller.isSleeping.value) {
+                    enterForeground(getString(controller.currentSleepNotificationTextRes()))
+                } else {
+                    restoreNotificationAfterReconnect(
+                        controller = controller,
+                        previousSessionStartMs = previousSessionStartMs,
+                        previousTrafficSummary = previousTrafficSummary,
+                    )
+                }
+            }
+
+            ReconnectOutcome.NoRunningNetworks -> {
+                if (controller != null && !controller.serviceRunning.value) {
+                    stopVpn()
+                    stopSelf()
+                } else if (controller != null && controller.isSleeping.value) {
+                    enterForeground(getString(controller.currentSleepNotificationTextRes()))
+                } else {
+                    restoreNotificationAfterReconnect(
+                        controller = controller,
+                        previousSessionStartMs = previousSessionStartMs,
+                        previousTrafficSummary = previousTrafficSummary,
+                    )
+                }
+            }
+
+            ReconnectOutcome.Failed -> {
+                handleReconnectFailure(controller)
+            }
+        }
+    }
+
+    private fun handleReconnectFailure(controller: VpnController?) {
+        if (controller != null && !controller.serviceRunning.value) {
+            stopVpn()
+            stopSelf()
+            return
+        }
+        enterForeground(
+            text = getString(R.string.vpn_state_reconnect_failed),
+            includeReconnectAction = true,
+        )
+    }
+
+    private suspend fun restoreNotificationAfterReconnect(
+        controller: VpnController?,
+        previousSessionStartMs: Long?,
+        previousTrafficSummary: String?,
+    ) {
+        if (controller != null) {
+            if (!controller.serviceRunning.value) {
+                stopVpn()
+                stopSelf()
+                return
+            }
+            if (controller.isSleeping.value) {
+                enterForeground(getString(controller.currentSleepNotificationTextRes()))
+                return
+            }
+            if (controller.restoreActiveVpnNotification()) {
+                return
+            }
+        }
+        var activeSpec: TunSpec? = null
+        var activeNames: List<String> = emptyList()
+        var activeExitNodeLabel: String? = null
+        var resolvedSessionStartMs: Long? = null
+        var resolvedTrafficSummary: String? = null
+        synchronized(fdLock) {
+            if (appliedSessionStartMs == null) {
+                appliedSessionStartMs = previousSessionStartMs ?: controller?.currentSessionStartWallClockMs()
+            }
+            if (appliedTrafficSummary == null && previousTrafficSummary != null) {
+                appliedTrafficSummary = previousTrafficSummary
+            }
+            if (!stopped && vpnInterface != null) {
+                activeSpec = appliedSpec
+                activeNames = appliedActiveNetworkNames
+                activeExitNodeLabel = appliedExitNodeLabel
+                resolvedSessionStartMs = appliedSessionStartMs
+                resolvedTrafficSummary = appliedTrafficSummary
+            }
+        }
+        val spec = activeSpec
+        if (spec != null) {
+            enterForeground(
+                text =
+                    formatRunningNotificationText(
+                        activeNetworkNames = activeNames,
+                        fallbackInstanceName = spec.displayName,
+                        exitNodeLabel = activeExitNodeLabel,
+                        trafficSummary = resolvedTrafficSummary,
+                    ),
+                sessionStartWallClockMs = resolvedSessionStartMs,
+                includeReconnectAction = true,
+            )
+        } else {
+            enterForeground(
+                text = getString(R.string.vpn_state_starting),
+                includeReconnectAction = true,
+            )
+        }
+    }
+
     private fun enterForeground(
         text: String,
         sessionStartWallClockMs: Long? = null,
         includeReconnectAction: Boolean = false,
+        isReconnecting: Boolean = false,
     ) {
         val entered =
             safeStartForeground(
@@ -467,6 +641,7 @@ class EasyTierVpnService : VpnService() {
                     ),
                 logTag = TAG,
             )
+        reconnectingNotificationVisible = isReconnecting
         if (entered && !stopped) {
             inForeground = true
         }
@@ -531,7 +706,11 @@ class EasyTierVpnService : VpnService() {
             notificationId = NOTIFICATION_ID,
             notification = notification,
             logTag = TAG,
-        )
+        ).also { posted ->
+            if (posted) {
+                reconnectingNotificationVisible = false
+            }
+        }
     }
 
     internal fun formatRunningNotificationText(
@@ -697,6 +876,7 @@ class EasyTierVpnService : VpnService() {
             synchronized(fdLock) {
                 stopped = true
                 inForeground = false
+                reconnectingNotificationVisible = false
                 appliedSpec = null
                 appliedActiveNetworkNames = emptyList()
                 appliedExitNodeLabel = null

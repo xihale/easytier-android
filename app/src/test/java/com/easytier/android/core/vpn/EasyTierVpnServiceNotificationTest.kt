@@ -25,6 +25,7 @@ import com.easytier.android.data.model.PeerInfo
 import com.easytier.android.data.model.SavedNetwork
 import com.easytier.android.data.store.AppSettings
 import com.easytier.android.data.store.SplitTunnelMode
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -47,6 +48,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -1380,8 +1382,8 @@ class EasyTierVpnServiceNotificationTest {
                 val runsBeforeReconnect = fakeBridge.runCalls.get()
 
                 wallClock.set(1_700_000_060_000L)
-                val reconnected = controller.reconnectRunningNetworks()
-                assertTrue(reconnected)
+                val outcome = controller.reconnectRunningNetworks()
+                assertEquals(ReconnectOutcome.Reconnected, outcome)
                 assertTrue(
                     "Expected reconnect to restart engine instance",
                     fakeBridge.runCalls.get() > runsBeforeReconnect,
@@ -1395,14 +1397,339 @@ class EasyTierVpnServiceNotificationTest {
         }
 
     @Test
+    fun vpnServiceReconnectOutcomesRestoreNotificationOrStopCleanly() =
+        runBlocking {
+            val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
+            val pipe = ParcelFileDescriptor.createPipe()
+            val startMs = 1_700_000_500_000L
+            val net = SavedNetwork(id = "n1", enabled = true, config = NetworkConfig(networkName = "home"))
+            val settingsSource = FakeSettingsSource(AppSettings(enableVpn = true))
+            val networksSource = FakeNetworksSource(listOf(net))
+            val platform = FakePlatformBridge()
+            val engine = EasyTierEngine(appContext = app, nativeBridge = FakeNativeEngineBridge(), ioDispatcher = Dispatchers.IO)
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> FakeConnectivityMonitor(initialOnline = true) },
+                    screenSleepMonitorFactory = { _ -> FakeScreenSleepMonitor(initialInteractive = true) },
+                    dispatcher = Dispatchers.IO,
+                    selfPackageName = app.packageName,
+                )
+            try {
+                controller.startService(listOf(net))
+                withTimeout(5_000L) {
+                    while (!controller.serviceRunning.value) {
+                        delay(10L)
+                    }
+                }
+                val spec =
+                    TunSpec(
+                        instanceName = "n1",
+                        ipv4Cidr = "10.144.144.1/24",
+                        routes = emptyList(),
+                        magicDns = false,
+                        dnsZone = null,
+                        mtu = TunRoutePlanner.DEFAULT_MTU,
+                        splitTunnelMode = SplitTunnelMode.Off,
+                        splitTunnelApps = emptyList(),
+                        displayName = "home",
+                    )
+                val vpnInterfaceField = EasyTierVpnService::class.java.getDeclaredField("vpnInterface").apply { isAccessible = true }
+                val appliedSpecField = EasyTierVpnService::class.java.getDeclaredField("appliedSpec").apply { isAccessible = true }
+                vpnInterfaceField.set(service, pipe[0])
+                appliedSpecField.set(service, spec)
+                service.vpnControllerProvider = { controller }
+
+                val initialIntent =
+                    Intent(app, EasyTierVpnService::class.java)
+                        .putExtra(EasyTierVpnService.EXTRA_INSTANCE_NAME, spec.instanceName)
+                        .putExtra(EasyTierVpnService.EXTRA_DISPLAY_NAME, spec.displayName)
+                        .putStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES, arrayListOf("home"))
+                        .putExtra(EasyTierVpnService.EXTRA_IPV4, spec.ipv4Cidr)
+                        .putExtra(EasyTierVpnService.EXTRA_MTU, spec.mtu)
+                        .putExtra(EasyTierVpnService.EXTRA_SESSION_START_MS, startMs)
+                service.onStartCommand(initialIntent, 0, 1)
+
+                val reconnectIntent =
+                    Intent(app, EasyTierVpnService::class.java)
+                        .setAction(EasyTierVpnService.ACTION_RECONNECT)
+
+                // 1. Duplicate tap while reconnectJob is active does not cancel job or lose session timestamp on AlreadyInFlight
+                val runnerEntered = CompletableDeferred<Unit>()
+                val inFlightGate = CompletableDeferred<ReconnectOutcome>()
+                val runnerCalls = AtomicInteger(0)
+                service.reconnectRunner = {
+                    runnerCalls.incrementAndGet()
+                    runnerEntered.complete(Unit)
+                    inFlightGate.await()
+                }
+                assertEquals(Service.START_STICKY, service.onStartCommand(reconnectIntent, 0, 2))
+                withTimeout(5_000L) { runnerEntered.await() }
+                assertEquals(Service.START_STICKY, service.onStartCommand(reconnectIntent, 0, 3))
+                assertEquals(1, runnerCalls.get())
+                inFlightGate.complete(ReconnectOutcome.AlreadyInFlight)
+                withTimeout(5_000L) {
+                    while (
+                        shadowOf(service)
+                            .lastForegroundNotification
+                            ?.extras
+                            ?.getCharSequence(Notification.EXTRA_TEXT)
+                            ?.toString() == app.getString(R.string.vpn_state_reconnecting)
+                    ) {
+                        delay(10L)
+                    }
+                }
+                val afterAlreadyInFlight = shadowOf(service).lastForegroundNotification!!
+                assertEquals(
+                    app.getString(R.string.vpn_state_running, "home"),
+                    afterAlreadyInFlight.extras.getCharSequence(Notification.EXTRA_TEXT)?.toString(),
+                )
+                assertEquals(2, afterAlreadyInFlight.actions.size)
+                assertEquals(startMs, afterAlreadyInFlight.`when`)
+
+                // 2. Failed outcome shows reconnect-failed copy with Reconnect action restored
+                service.reconnectRunner = { ReconnectOutcome.Failed }
+                service.onStartCommand(reconnectIntent, 0, 4)
+                withTimeout(5_000L) {
+                    while (
+                        shadowOf(service)
+                            .lastForegroundNotification
+                            ?.extras
+                            ?.getCharSequence(Notification.EXTRA_TEXT)
+                            ?.toString() != app.getString(R.string.vpn_state_reconnect_failed)
+                    ) {
+                        delay(10L)
+                    }
+                }
+                val failedNotification = shadowOf(service).lastForegroundNotification!!
+                assertEquals(2, failedNotification.actions.size)
+                assertEquals(
+                    EasyTierVpnService.ACTION_RECONNECT,
+                    shadowOf(failedNotification.actions[0].actionIntent).savedIntent.action,
+                )
+
+                // 3. Thrown exception also shows reconnect-failed copy with Reconnect action restored
+                service.reconnectRunner = { error("boom") }
+                service.onStartCommand(reconnectIntent, 0, 5)
+                withTimeout(5_000L) {
+                    while (
+                        shadowOf(service)
+                            .lastForegroundNotification
+                            ?.extras
+                            ?.getCharSequence(Notification.EXTRA_TEXT)
+                            ?.toString() != app.getString(R.string.vpn_state_reconnect_failed)
+                    ) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(2, shadowOf(service).lastForegroundNotification!!.actions.size)
+
+                // 4. NoRunningNetworks while active restores running notification with Reconnect action
+                service.reconnectRunner = { ReconnectOutcome.NoRunningNetworks }
+                service.onStartCommand(reconnectIntent, 0, 6)
+                withTimeout(5_000L) {
+                    while (
+                        shadowOf(service)
+                            .lastForegroundNotification
+                            ?.extras
+                            ?.getCharSequence(Notification.EXTRA_TEXT)
+                            ?.toString() != app.getString(R.string.vpn_state_running, "home")
+                    ) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(2, shadowOf(service).lastForegroundNotification!!.actions.size)
+
+                // 5. Inactive service stops cleanly on SkippedInactiveOrSleeping
+                controller.stopService()
+                withTimeout(5_000L) {
+                    while (controller.serviceRunning.value) {
+                        delay(10L)
+                    }
+                }
+                service.reconnectRunner = { ReconnectOutcome.SkippedInactiveOrSleeping }
+                service.onStartCommand(reconnectIntent, 0, 7)
+                withTimeout(5_000L) {
+                    while (!shadowOf(service).isStoppedBySelf) {
+                        delay(10L)
+                    }
+                }
+                assertTrue(shadowOf(service).isStoppedBySelf)
+            } finally {
+                service.onDestroy()
+                controller.shutdown()
+                engine.shutdown()
+                runCatching { pipe[0].close() }
+                runCatching { pipe[1].close() }
+            }
+        }
+
+    @Test
+    fun foregroundServiceReconnectOutcomesRestoreNotificationOrStopCleanly() =
+        runBlocking {
+            val fgService = Robolectric.buildService(EasyTierForegroundService::class.java).create().get()
+            val net = SavedNetwork(id = "n1", enabled = true, config = NetworkConfig(networkName = "home"))
+            val settingsSource = FakeSettingsSource(AppSettings(enableVpn = false, idleSleepMinutes = 1))
+            val networksSource = FakeNetworksSource(listOf(net))
+            val wallClock = AtomicLong(1_700_000_900_000L)
+            val elapsedClock = AtomicLong(1_000L)
+            val platform = FakePlatformBridge(wallClockMs = wallClock, elapsedMs = elapsedClock)
+            val sleepMonitor = FakeScreenSleepMonitor(initialInteractive = true)
+            val engine =
+                EasyTierEngine(
+                    appContext = app,
+                    nativeBridge = FakeNativeEngineBridge(),
+                    ioDispatcher = Dispatchers.IO,
+                    clockMs = { elapsedClock.get() },
+                )
+            val controller =
+                VpnController(
+                    engine = engine,
+                    settingsSource = settingsSource,
+                    networksSource = networksSource,
+                    platform = platform,
+                    connectivityMonitorFactory = { _, _ -> FakeConnectivityMonitor(initialOnline = true) },
+                    screenSleepMonitorFactory = { _ -> sleepMonitor },
+                    dispatcher = Dispatchers.IO,
+                    selfPackageName = app.packageName,
+                )
+            try {
+                controller.startService(listOf(net))
+                withTimeout(5_000L) {
+                    while (controller.lifecycleState.value != ServiceLifecycleState.Running) {
+                        delay(10L)
+                    }
+                }
+                fgService.vpnControllerProvider = { controller }
+
+                val reconnectIntent =
+                    Intent(app, EasyTierForegroundService::class.java)
+                        .setAction(EasyTierForegroundService.ACTION_RECONNECT)
+
+                // 1. Duplicate tap while reconnectJob is active does not cancel active job; Reconnected restores running notification
+                val runnerEntered = CompletableDeferred<Unit>()
+                val inFlightGate = CompletableDeferred<ReconnectOutcome>()
+                val runnerCalls = AtomicInteger(0)
+                fgService.reconnectRunner = {
+                    runnerCalls.incrementAndGet()
+                    runnerEntered.complete(Unit)
+                    inFlightGate.await()
+                }
+                assertEquals(Service.START_STICKY, fgService.onStartCommand(reconnectIntent, 0, 1))
+                withTimeout(5_000L) { runnerEntered.await() }
+                assertEquals(Service.START_STICKY, fgService.onStartCommand(reconnectIntent, 0, 2))
+                assertEquals(1, runnerCalls.get())
+                inFlightGate.complete(ReconnectOutcome.Reconnected)
+                withTimeout(5_000L) {
+                    while (
+                        shadowOf(fgService)
+                            .lastForegroundNotification
+                            ?.extras
+                            ?.getCharSequence(Notification.EXTRA_TEXT)
+                            ?.toString() != controller.currentNoTunNotificationText()
+                    ) {
+                        delay(10L)
+                    }
+                }
+                val restoredRunning = shadowOf(fgService).lastForegroundNotification!!
+                assertEquals(2, restoredRunning.actions.size)
+                assertEquals(wallClock.get(), restoredRunning.`when`)
+
+                // 2. Failed outcome shows reconnect-failed copy with Reconnect action restored
+                fgService.reconnectRunner = { ReconnectOutcome.Failed }
+                fgService.onStartCommand(reconnectIntent, 0, 3)
+                withTimeout(5_000L) {
+                    while (
+                        shadowOf(fgService)
+                            .lastForegroundNotification
+                            ?.extras
+                            ?.getCharSequence(Notification.EXTRA_TEXT)
+                            ?.toString() != app.getString(R.string.vpn_state_reconnect_failed)
+                    ) {
+                        delay(10L)
+                    }
+                }
+                val failedNotification = shadowOf(fgService).lastForegroundNotification!!
+                assertEquals(2, failedNotification.actions.size)
+                assertEquals(
+                    EasyTierForegroundService.ACTION_RECONNECT,
+                    shadowOf(failedNotification.actions[0].actionIntent).savedIntent.action,
+                )
+
+                // 3. Thrown exception shows reconnect-failed copy with Reconnect action restored
+                fgService.reconnectRunner = { throw IllegalStateException("reconnect boom") }
+                fgService.onStartCommand(reconnectIntent, 0, 4)
+                withTimeout(5_000L) {
+                    while (
+                        shadowOf(fgService)
+                            .lastForegroundNotification
+                            ?.extras
+                            ?.getCharSequence(Notification.EXTRA_TEXT)
+                            ?.toString() != app.getString(R.string.vpn_state_reconnect_failed)
+                    ) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(2, shadowOf(fgService).lastForegroundNotification!!.actions.size)
+
+                // 4. Sleeping restores sleep notification without Reconnect action
+                sleepMonitor.screenInteractive = false
+                elapsedClock.set(1_000L + 120_000L)
+                controller.enterSleep()
+                assertTrue(controller.isSleeping.value)
+                fgService.reconnectRunner = { ReconnectOutcome.SkippedInactiveOrSleeping }
+                fgService.onStartCommand(reconnectIntent, 0, 5)
+                withTimeout(5_000L) {
+                    while (
+                        shadowOf(fgService)
+                            .lastForegroundNotification
+                            ?.extras
+                            ?.getCharSequence(Notification.EXTRA_TEXT)
+                            ?.toString() != app.getString(R.string.fg_state_sleeping)
+                    ) {
+                        delay(10L)
+                    }
+                }
+                assertEquals(1, shadowOf(fgService).lastForegroundNotification!!.actions.size)
+
+                // 5. Inactive stops service cleanly
+                controller.stopService()
+                withTimeout(5_000L) {
+                    while (controller.serviceRunning.value) {
+                        delay(10L)
+                    }
+                }
+                fgService.reconnectRunner = { ReconnectOutcome.SkippedInactiveOrSleeping }
+                fgService.onStartCommand(reconnectIntent, 0, 6)
+                withTimeout(5_000L) {
+                    while (!shadowOf(fgService).isStoppedBySelf) {
+                        delay(10L)
+                    }
+                }
+                assertTrue(shadowOf(fgService).isStoppedBySelf)
+            } finally {
+                fgService.onDestroy()
+                controller.shutdown()
+                engine.shutdown()
+            }
+        }
+
+    @Test
     fun reconnectNotificationStringsLocalizedInEnglishAndChinese() {
         val enContext = localizedContext(Locale.ENGLISH)
         assertEquals("Reconnect", enContext.getString(R.string.vpn_action_reconnect))
         assertEquals("Reconnecting", enContext.getString(R.string.vpn_state_reconnecting))
+        assertEquals("Reconnect failed, tap to retry", enContext.getString(R.string.vpn_state_reconnect_failed))
+        assertNoRawTechnicalTokens(enContext.getString(R.string.vpn_state_reconnect_failed))
 
         val zhContext = localizedContext(Locale.SIMPLIFIED_CHINESE)
         assertEquals("重新连接", zhContext.getString(R.string.vpn_action_reconnect))
         assertEquals("正在重连", zhContext.getString(R.string.vpn_state_reconnecting))
+        assertEquals("重连失败，请重试", zhContext.getString(R.string.vpn_state_reconnect_failed))
+        assertNoRawTechnicalTokens(zhContext.getString(R.string.vpn_state_reconnect_failed))
     }
 
     private fun parcelByteSize(intent: Intent): Int {
