@@ -9,21 +9,35 @@ import android.net.Uri
 import android.os.Looper
 import android.os.StrictMode
 import android.provider.OpenableColumns
+import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
+import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.test.core.app.ApplicationProvider
 import com.easytier.android.R
+import com.easytier.android.core.backup.BackupEnvelopeHeader
+import com.easytier.android.core.backup.BackupInspection
+import com.easytier.android.core.backup.BackupPayload
 import com.easytier.android.core.backup.BackupSummary
+import com.easytier.android.core.backup.PreparedBackupRestore
 import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.util.LocalSecretAuthenticator
@@ -615,4 +629,378 @@ class BackupRestoreSheetTest {
                 dispatcher.close()
             }
         }
+
+    @Test
+    fun `BackupRestoreSheet renders grammatical singular English summary and accessible controls`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val singularSummary =
+            BackupSummary(
+                networkCount = 1,
+                enabledNetworkCount = 1,
+                hasNetworkSecrets = true,
+                autoTunnelEnabled = true,
+                trustedWifiCount = 1,
+                splitTunnelMode = SplitTunnelMode.Exclude,
+                splitTunnelAppCount = 1,
+                dnsServerCount = 1,
+                customHostsCount = 1,
+                pinnedPeersCount = 0,
+                socks5Enabled = false,
+                socks5Port = 1080,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val lifecycleOwner = LocalLifecycleOwner.current
+                BackupRestoreSheet(
+                    currentSummary = singularSummary,
+                    serviceActive = false,
+                    hostLifecycleOwner = lifecycleOwner,
+                    onCreateBackupBytes = { Result.success(ByteArray(0)) },
+                    onInspectBackupUri = { Result.failure(IllegalStateException("unused")) },
+                    onPrepareRestore = { _, _ -> Result.failure(IllegalStateException("unused")) },
+                    onCommitRestore = { Result.failure(IllegalStateException("unused")) },
+                    onBackupSaved = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Heading semantics on sheet title
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_sheet_title))
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+
+        // Segmented tabs meet 48dp minimum touch target height
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_tab_create))
+            .assertHeightIsAtLeast(48.dp)
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_tab_restore))
+            .assertHeightIsAtLeast(48.dp)
+
+        // Singular English plurals on Create tab
+        composeRule
+            .onNodeWithText("1 saved network (secrets protected)")
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Auto-tunneling & 1 trusted Wi-Fi network")
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Split tunneling (1 excluded app)")
+            .assertIsDisplayed()
+
+        // Merged SwitchRow exposes label text on the toggleable node and toggles when clicked
+        val encryptSwitchRow =
+            composeRule.onNode(
+                hasText(context.getString(R.string.backup_encrypt_title)) and isToggleable(),
+            )
+        encryptSwitchRow.assertIsDisplayed()
+        encryptSwitchRow.performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        composeRule
+            .onNodeWithText("1 saved network (plaintext secrets)")
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_unencrypted_secret_warning))
+            .assertIsDisplayed()
+    }
+
+    @Test
+    fun `BackupRestoreSheet renders plural English summary and submits via confirm passphrase Done action`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val createCallCount = AtomicInteger(0)
+        val pluralSummary =
+            BackupSummary(
+                networkCount = 2,
+                enabledNetworkCount = 2,
+                hasNetworkSecrets = false,
+                autoTunnelEnabled = true,
+                trustedWifiCount = 2,
+                splitTunnelMode = SplitTunnelMode.Include,
+                splitTunnelAppCount = 2,
+                dnsServerCount = 2,
+                customHostsCount = 2,
+                pinnedPeersCount = 0,
+                socks5Enabled = false,
+                socks5Port = 1080,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                val lifecycleOwner = LocalLifecycleOwner.current
+                BackupRestoreSheet(
+                    currentSummary = pluralSummary,
+                    serviceActive = false,
+                    hostLifecycleOwner = lifecycleOwner,
+                    onCreateBackupBytes = {
+                        createCallCount.incrementAndGet()
+                        Result.failure(IllegalStateException("stop-before-picker"))
+                    },
+                    onInspectBackupUri = { Result.failure(IllegalStateException("unused")) },
+                    onPrepareRestore = { _, _ -> Result.failure(IllegalStateException("unused")) },
+                    onCommitRestore = { Result.failure(IllegalStateException("unused")) },
+                    onBackupSaved = {},
+                    onDismiss = {},
+                )
+            }
+        }
+
+        // Plural English strings on Create tab
+        composeRule
+            .onNodeWithText("2 saved networks")
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Auto-tunneling & 2 trusted Wi-Fi networks")
+            .assertIsDisplayed()
+        composeRule
+            .onNodeWithText("Split tunneling (2 included apps)")
+            .assertIsDisplayed()
+
+        // Mismatched passphrase submitted via IME Done shows polite live-region error and sets isError
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_passphrase_label))
+            .performTextInput("alpha")
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_confirm_passphrase_label))
+            .performTextInput("beta")
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_confirm_passphrase_label))
+            .performImeAction()
+        composeRule.waitForIdle()
+
+        assertEquals(0, createCallCount.get())
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_err_passphrase_mismatch))
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_confirm_passphrase_label))
+            .assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+
+        // Matching passphrase submitted via IME Done triggers onSaveClick
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_confirm_passphrase_label))
+            .performTextReplacement("alpha")
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_confirm_passphrase_label))
+            .performImeAction()
+        composeRule.waitForIdle()
+        assertEquals(1, createCallCount.get())
+    }
+
+    @Test
+    fun `RestoreBackupTabContent handles Done action, live-region errors, and singular and plural summaries`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val unlockCalls = AtomicInteger(0)
+        val encryptedInspection =
+            BackupInspection(
+                header = BackupEnvelopeHeader(encrypted = true),
+                rawBytes = byteArrayOf(1, 2, 3),
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column {
+                    RestoreBackupTabContent(
+                        selectedFileName = "mesh.etbackup",
+                        inspectedBackup = encryptedInspection,
+                        passphrase = "secret",
+                        passphraseVisible = false,
+                        preparedRestore = null,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = context.getString(R.string.backup_err_auth_failed),
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = { unlockCalls.incrementAndGet() },
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                }
+            }
+        }
+
+        // Restore passphrase field shows error state, polite live region, and triggers unlock on IME Done
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_err_auth_failed))
+            .assertIsDisplayed()
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        val restoreField = composeRule.onNodeWithText(context.getString(R.string.backup_passphrase_label))
+        restoreField.assert(SemanticsMatcher.keyIsDefined(SemanticsProperties.Error))
+        restoreField.performImeAction()
+        composeRule.waitForIdle()
+        assertEquals(1, unlockCalls.get())
+    }
+
+    @Test
+    fun `RestoreBackupTabContent renders singular and plural preview and success summaries`() {
+        val singularSummary =
+            BackupSummary(
+                networkCount = 1,
+                enabledNetworkCount = 1,
+                hasNetworkSecrets = false,
+                autoTunnelEnabled = true,
+                trustedWifiCount = 1,
+                splitTunnelMode = SplitTunnelMode.Exclude,
+                splitTunnelAppCount = 1,
+                dnsServerCount = 1,
+                customHostsCount = 1,
+                pinnedPeersCount = 0,
+                socks5Enabled = false,
+                socks5Port = 1080,
+            )
+        val pluralSummary =
+            BackupSummary(
+                networkCount = 2,
+                enabledNetworkCount = 2,
+                hasNetworkSecrets = false,
+                autoTunnelEnabled = true,
+                trustedWifiCount = 2,
+                splitTunnelMode = SplitTunnelMode.Include,
+                splitTunnelAppCount = 2,
+                dnsServerCount = 2,
+                customHostsCount = 2,
+                pinnedPeersCount = 0,
+                socks5Enabled = false,
+                socks5Port = 1080,
+            )
+        val preparedSingular =
+            PreparedBackupRestore(
+                header = BackupEnvelopeHeader(encrypted = false),
+                payload = BackupPayload(),
+                summary = singularSummary,
+            )
+        val preparedPlural =
+            PreparedBackupRestore(
+                header = BackupEnvelopeHeader(encrypted = false),
+                payload = BackupPayload(),
+                summary = pluralSummary,
+            )
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column {
+                    RestoreBackupTabContent(
+                        selectedFileName = null,
+                        inspectedBackup = null,
+                        passphrase = "",
+                        passphraseVisible = false,
+                        preparedRestore = preparedSingular,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = "Preview error",
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                    RestoreBackupTabContent(
+                        selectedFileName = null,
+                        inspectedBackup = null,
+                        passphrase = "",
+                        passphraseVisible = false,
+                        preparedRestore = preparedPlural,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                    RestoreBackupTabContent(
+                        selectedFileName = null,
+                        inspectedBackup = null,
+                        passphrase = "",
+                        passphraseVisible = false,
+                        preparedRestore = null,
+                        restoredSummary = singularSummary,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                    RestoreBackupTabContent(
+                        selectedFileName = null,
+                        inspectedBackup = null,
+                        passphrase = "",
+                        passphraseVisible = false,
+                        preparedRestore = null,
+                        restoredSummary = pluralSummary,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                    RestoreBackupTabContent(
+                        selectedFileName = null,
+                        inspectedBackup = null,
+                        passphrase = "",
+                        passphraseVisible = false,
+                        preparedRestore = null,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = "Initial error",
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = {},
+                        onTogglePassphraseVisibility = {},
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                }
+            }
+        }
+
+        // Singular preview
+        composeRule.onNodeWithText("1 network (1 enabled, new device ID on restore)").assertExists()
+        composeRule.onNodeWithText("DNS (1 server), custom hosts (1 entry) & preferences").assertExists()
+
+        // Plural preview
+        composeRule.onNodeWithText("2 networks (2 enabled, new device IDs on restore)").assertExists()
+        composeRule.onNodeWithText("DNS (2 servers), custom hosts (2 entries) & preferences").assertExists()
+
+        // Singular & plural restore success
+        composeRule
+            .onNodeWithText("Restored 1 network, 1 trusted Wi-Fi network, 1 split-tunnel app, and all portable preferences.")
+            .assertExists()
+        composeRule
+            .onNodeWithText("Restored 2 networks, 2 trusted Wi-Fi networks, 2 split-tunnel apps, and all portable preferences.")
+            .assertExists()
+
+        // Live regions on preview & initial inline errors
+        composeRule
+            .onNodeWithText("Preview error")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        composeRule
+            .onNodeWithText("Initial error")
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+    }
 }

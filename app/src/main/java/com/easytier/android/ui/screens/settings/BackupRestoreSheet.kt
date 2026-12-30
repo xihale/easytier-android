@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -35,7 +37,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -52,8 +53,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -75,7 +80,7 @@ import com.easytier.android.core.backup.BackupVersionUnsupportedException
 import com.easytier.android.core.backup.PreparedBackupRestore
 import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.components.AppModalBottomSheet
-import com.easytier.android.ui.components.appSwitchColors
+import com.easytier.android.ui.components.SwitchRow
 import com.easytier.android.ui.components.rememberHaptics
 import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.util.LocalSecretAuthenticator
@@ -264,6 +269,7 @@ internal fun BackupRestoreSheet(
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.semantics { heading() },
             )
 
             Spacer(Modifier.height(16.dp))
@@ -291,7 +297,6 @@ internal fun BackupRestoreSheet(
                         errorMessage = createError,
                         isBusy = isBusy,
                         onToggleEncrypt = { enabled ->
-                            haptics.toggle(enabled)
                             encryptWithPassword = enabled
                             createError = null
                         },
@@ -498,6 +503,7 @@ private fun SegmentedPillTab(
     Surface(
         modifier =
             modifier
+                .defaultMinSize(minHeight = 48.dp)
                 .clip(CircleShape)
                 .semantics { this.selected = selected }
                 .clickable(enabled = enabled, role = Role.Tab, onClick = onClick),
@@ -555,35 +561,13 @@ private fun CreateBackupTabContent(
 
     Spacer(Modifier.height(16.dp))
 
-    Row(
-        modifier =
-            Modifier
-                .fillMaxWidth()
-                .padding(vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = stringResource(R.string.backup_encrypt_title),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = stringResource(R.string.backup_encrypt_subtitle),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        Switch(
-            checked = encryptWithPassword,
-            onCheckedChange = onToggleEncrypt,
-            enabled = !isBusy,
-            colors = appSwitchColors(),
-        )
-    }
+    SwitchRow(
+        title = stringResource(R.string.backup_encrypt_title),
+        subtitle = stringResource(R.string.backup_encrypt_subtitle),
+        checked = encryptWithPassword,
+        enabled = !isBusy,
+        onCheckedChange = onToggleEncrypt,
+    )
 
     Spacer(Modifier.height(12.dp))
 
@@ -621,12 +605,19 @@ private fun CreateBackupTabContent(
             onValueChange = onConfirmPassphraseChange,
             enabled = !isBusy,
             singleLine = true,
+            isError = errorMessage != null,
             label = { Text(stringResource(R.string.backup_confirm_passphrase_label)) },
             visualTransformation = visualTransformation,
             keyboardOptions =
                 KeyboardOptions(
                     keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Done,
+                ),
+            keyboardActions =
+                KeyboardActions(
+                    onDone = {
+                        if (!isBusy) onSaveClick()
+                    },
                 ),
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
@@ -641,6 +632,7 @@ private fun CreateBackupTabContent(
             text = errorMessage,
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
         )
     }
 
@@ -692,25 +684,45 @@ private fun IncludedInBackupCard(
     val networksLine =
         when {
             summary.hasNetworkSecrets && encrypted -> {
-                stringResource(R.string.backup_included_networks_protected, summary.networkCount)
+                pluralStringResource(
+                    R.plurals.backup_included_networks_protected,
+                    summary.networkCount,
+                    summary.networkCount,
+                )
             }
 
             summary.hasNetworkSecrets -> {
-                stringResource(R.string.backup_included_networks_unencrypted, summary.networkCount)
+                pluralStringResource(
+                    R.plurals.backup_included_networks_unencrypted,
+                    summary.networkCount,
+                    summary.networkCount,
+                )
             }
 
             else -> {
-                stringResource(R.string.backup_included_networks_plain, summary.networkCount)
+                pluralStringResource(
+                    R.plurals.backup_included_networks_plain,
+                    summary.networkCount,
+                    summary.networkCount,
+                )
             }
         }
     val splitLine =
         when (summary.splitTunnelMode) {
             SplitTunnelMode.Exclude -> {
-                stringResource(R.string.backup_included_split_tunnel_exclude, summary.splitTunnelAppCount)
+                pluralStringResource(
+                    R.plurals.backup_included_split_tunnel_exclude,
+                    summary.splitTunnelAppCount,
+                    summary.splitTunnelAppCount,
+                )
             }
 
             SplitTunnelMode.Include -> {
-                stringResource(R.string.backup_included_split_tunnel_include, summary.splitTunnelAppCount)
+                pluralStringResource(
+                    R.plurals.backup_included_split_tunnel_include,
+                    summary.splitTunnelAppCount,
+                    summary.splitTunnelAppCount,
+                )
             }
 
             SplitTunnelMode.Off -> {
@@ -735,7 +747,13 @@ private fun IncludedInBackupCard(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             ChecklistItem(networksLine)
-            ChecklistItem(stringResource(R.string.backup_included_auto_tunnel, summary.trustedWifiCount))
+            ChecklistItem(
+                pluralStringResource(
+                    R.plurals.backup_included_auto_tunnel,
+                    summary.trustedWifiCount,
+                    summary.trustedWifiCount,
+                ),
+            )
             ChecklistItem(splitLine)
             ChecklistItem(stringResource(R.string.backup_included_preferences))
         }
@@ -797,7 +815,7 @@ private fun UnencryptedWarningBanner(hasSecrets: Boolean) {
 }
 
 @Composable
-private fun RestoreBackupTabContent(
+internal fun RestoreBackupTabContent(
     selectedFileName: String?,
     inspectedBackup: BackupInspection?,
     passphrase: String,
@@ -847,9 +865,21 @@ private fun RestoreBackupTabContent(
                         text =
                             stringResource(
                                 R.string.backup_restore_success_detail,
-                                restoredSummary.networkCount,
-                                restoredSummary.trustedWifiCount,
-                                restoredSummary.splitTunnelAppCount,
+                                pluralStringResource(
+                                    R.plurals.backup_restore_success_networks_part,
+                                    restoredSummary.networkCount,
+                                    restoredSummary.networkCount,
+                                ),
+                                pluralStringResource(
+                                    R.plurals.backup_restore_success_wifi_part,
+                                    restoredSummary.trustedWifiCount,
+                                    restoredSummary.trustedWifiCount,
+                                ),
+                                pluralStringResource(
+                                    R.plurals.backup_restore_success_split_apps_part,
+                                    restoredSummary.splitTunnelAppCount,
+                                    restoredSummary.splitTunnelAppCount,
+                                ),
                             ),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -890,25 +920,34 @@ private fun RestoreBackupTabContent(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     ChecklistItem(
-                        stringResource(
-                            R.string.backup_preview_networks,
+                        pluralStringResource(
+                            R.plurals.backup_preview_networks,
+                            summary.networkCount,
                             summary.networkCount,
                             summary.enabledNetworkCount,
                         ),
                     )
-                    ChecklistItem(stringResource(R.string.backup_included_auto_tunnel, summary.trustedWifiCount))
+                    ChecklistItem(
+                        pluralStringResource(
+                            R.plurals.backup_included_auto_tunnel,
+                            summary.trustedWifiCount,
+                            summary.trustedWifiCount,
+                        ),
+                    )
                     val splitLine =
                         when (summary.splitTunnelMode) {
                             SplitTunnelMode.Exclude -> {
-                                stringResource(
-                                    R.string.backup_included_split_tunnel_exclude,
+                                pluralStringResource(
+                                    R.plurals.backup_included_split_tunnel_exclude,
+                                    summary.splitTunnelAppCount,
                                     summary.splitTunnelAppCount,
                                 )
                             }
 
                             SplitTunnelMode.Include -> {
-                                stringResource(
-                                    R.string.backup_included_split_tunnel_include,
+                                pluralStringResource(
+                                    R.plurals.backup_included_split_tunnel_include,
+                                    summary.splitTunnelAppCount,
                                     summary.splitTunnelAppCount,
                                 )
                             }
@@ -921,8 +960,16 @@ private fun RestoreBackupTabContent(
                     ChecklistItem(
                         stringResource(
                             R.string.backup_preview_dns_hosts,
-                            summary.dnsServerCount,
-                            summary.customHostsCount,
+                            pluralStringResource(
+                                R.plurals.backup_preview_dns_servers_part,
+                                summary.dnsServerCount,
+                                summary.dnsServerCount,
+                            ),
+                            pluralStringResource(
+                                R.plurals.backup_preview_custom_hosts_part,
+                                summary.customHostsCount,
+                                summary.customHostsCount,
+                            ),
                         ),
                     )
                 }
@@ -943,6 +990,7 @@ private fun RestoreBackupTabContent(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 
@@ -1013,6 +1061,7 @@ private fun RestoreBackupTabContent(
                 onValueChange = onPassphraseChange,
                 enabled = !isBusy,
                 singleLine = true,
+                isError = errorMessage != null,
                 label = { Text(stringResource(R.string.backup_passphrase_label)) },
                 visualTransformation =
                     if (passphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -1020,6 +1069,12 @@ private fun RestoreBackupTabContent(
                     KeyboardOptions(
                         keyboardType = KeyboardType.Password,
                         imeAction = ImeAction.Done,
+                    ),
+                keyboardActions =
+                    KeyboardActions(
+                        onDone = {
+                            if (!isBusy) onUnlockClick()
+                        },
                     ),
                 trailingIcon = {
                     IconButton(onClick = onTogglePassphraseVisibility) {
@@ -1039,6 +1094,7 @@ private fun RestoreBackupTabContent(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 
@@ -1092,6 +1148,7 @@ private fun RestoreBackupTabContent(
                     text = errorMessage,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
             }
 
