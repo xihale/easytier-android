@@ -287,13 +287,10 @@ class EasyTierVpnServiceNotificationTest {
             val engine = EasyTierEngine(appContext = app, nativeBridge = fakeBridge, ioDispatcher = Dispatchers.IO)
             val serviceActions =
                 FakeVpnServiceActions(
-                    onStartVpn = { _, spec ->
-                        startedTunCalls.add(spec to listOf(spec.instanceName))
-                    },
-                    onStartVpnWithMeta = { _, spec, activeNetworkNames, _ ->
+                    onStartVpn = { _, spec, activeNetworkNames, _, _, _ ->
                         startedTunCalls.add(spec to activeNetworkNames)
                     },
-                    onUpdateVpnNotification = { _, displayName, activeNetworkNames, activeExitNodeLabel ->
+                    onUpdateVpnNotification = { _, displayName, activeNetworkNames, activeExitNodeLabel, _, _ ->
                         notificationUpdates.add(
                             NotificationUpdateCall(displayName, activeNetworkNames, activeExitNodeLabel),
                         )
@@ -556,15 +553,11 @@ class EasyTierVpnServiceNotificationTest {
             val engine = EasyTierEngine(appContext = app, nativeBridge = fakeBridge, ioDispatcher = Dispatchers.IO)
             val serviceActions =
                 FakeVpnServiceActions(
-                    onStartVpn = { _, spec ->
-                        calls.add(TunStartCall(spec, listOf(spec.displayName), null))
-                        notificationEvents.add(NotificationEvent(true, listOf(spec.displayName), null))
-                    },
-                    onStartVpnWithMeta = { _, spec, activeNetworkNames, activeExitNodeLabel ->
+                    onStartVpn = { _, spec, activeNetworkNames, activeExitNodeLabel, _, _ ->
                         calls.add(TunStartCall(spec, activeNetworkNames, activeExitNodeLabel))
                         notificationEvents.add(NotificationEvent(true, activeNetworkNames, activeExitNodeLabel))
                     },
-                    onUpdateVpnNotification = { _, _, activeNetworkNames, activeExitNodeLabel ->
+                    onUpdateVpnNotification = { _, _, activeNetworkNames, activeExitNodeLabel, _, _ ->
                         notificationEvents.add(NotificationEvent(false, activeNetworkNames, activeExitNodeLabel))
                     },
                 )
@@ -920,7 +913,7 @@ class EasyTierVpnServiceNotificationTest {
             val engine = EasyTierEngine(appContext = app, nativeBridge = fakeBridge, ioDispatcher = Dispatchers.IO)
             val serviceActions =
                 FakeVpnServiceActions(
-                    onStartForeground = { _, text ->
+                    onStartForeground = { _, text, _ ->
                         fgTexts.add(text)
                     },
                 )
