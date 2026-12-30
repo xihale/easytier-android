@@ -522,8 +522,13 @@ class AppContainerStartupTest {
                 shadowOf(keyguardManager).setIsDeviceSecure(false)
                 coldCallbacks.forEach { it.onActivityStarted(coldActivity) }
                 assertFalse(coldApp.container.appLockManager.isLocked.value)
+                withTimeout(5_000) {
+                    baseApp.container.settingsRepository.settings
+                        .first { !it.appLockEnabled }
+                }
                 coldCallbacks.forEach { it.onActivityStopped(coldActivity) }
                 coldCallbacks.forEach { it.onActivityDestroyed(coldActivity) }
+                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
 
                 // Re-enable appLockEnabled in store after auto-disable from the insecure warm resume check
                 shadowOf(keyguardManager).setIsDeviceSecure(true)
@@ -542,14 +547,14 @@ class AppContainerStartupTest {
                 preInitCallbacks.forEach { it.onActivityStopped(preInitActivity) }
                 preInitCallbacks.forEach { it.onActivityDestroyed(preInitActivity) }
             } finally {
+                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
+                preInitApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
                 shadowOf(keyguardManager).setIsDeviceSecure(false)
                 baseApp.container.settingsRepository.setAppLockEnabled(false)
                 withTimeout(5_000) {
                     baseApp.container.settingsRepository.settings
                         .first { !it.appLockEnabled }
                 }
-                coldApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
-                preInitApp.applicationScope.coroutineContext[Job]?.cancelAndJoin()
                 shadowOf(Looper.getMainLooper()).idle()
             }
         }
