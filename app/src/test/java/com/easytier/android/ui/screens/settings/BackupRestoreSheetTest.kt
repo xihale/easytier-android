@@ -27,6 +27,7 @@ import com.easytier.android.core.backup.BackupSummary
 import com.easytier.android.data.store.SplitTunnelMode
 import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.util.LocalSecretAuthenticator
+import com.easytier.android.util.SecretAuthFailure
 import com.easytier.android.util.SecretAuthenticator
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -129,7 +130,7 @@ class BackupRestoreSheetTest {
         val spyAuthenticator =
             SecretAuthenticator { _, _, _, _, onCancelledOrFailed ->
                 authCallCount.incrementAndGet()
-                onCancelledOrFailed()
+                onCancelledOrFailed(SecretAuthFailure.UserCancelled)
             }
 
         composeRule.setContent {
@@ -165,6 +166,52 @@ class BackupRestoreSheetTest {
         assertEquals(1, authCallCount.get())
         assertEquals(0, createCallCount.get())
         assertNull(capturedBytes.get())
+        composeRule
+            .onNodeWithText(context.getString(R.string.biometric_auth_error_unavailable))
+            .assertDoesNotExist()
+    }
+
+    @Test
+    fun `backup authentication failure populates createError with localized message`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val createCallCount = AtomicInteger(0)
+        val spyAuthenticator =
+            SecretAuthenticator { _, _, _, _, onCancelledOrFailed ->
+                onCancelledOrFailed(SecretAuthFailure.AuthenticatorUnavailable)
+            }
+
+        composeRule.setContent {
+            EasyTierTheme {
+                CompositionLocalProvider(LocalSecretAuthenticator provides spyAuthenticator) {
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    BackupRestoreSheet(
+                        currentSummary = testSummary(hasNetworkSecrets = true),
+                        serviceActive = false,
+                        hostLifecycleOwner = lifecycleOwner,
+                        onCreateBackupBytes = {
+                            createCallCount.incrementAndGet()
+                            Result.success(byteArrayOf(1, 2, 3))
+                        },
+                        onInspectBackupUri = { Result.failure(IllegalStateException("unused")) },
+                        onPrepareRestore = { _, _ -> Result.failure(IllegalStateException("unused")) },
+                        onCommitRestore = { Result.failure(IllegalStateException("unused")) },
+                        onBackupSaved = {},
+                        onDismiss = {},
+                    )
+                }
+            }
+        }
+
+        composeRule.onNode(isToggleable()).performSemanticsAction(SemanticsActions.OnClick)
+        composeRule
+            .onNodeWithText(context.getString(R.string.backup_action_save_unencrypted))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+
+        assertEquals(0, createCallCount.get())
+        composeRule
+            .onNodeWithText(context.getString(R.string.biometric_auth_error_unavailable))
+            .assertIsDisplayed()
     }
 
     @Test
@@ -237,7 +284,7 @@ class BackupRestoreSheetTest {
                 if (shouldAuthenticate) {
                     onAuthenticated()
                 } else {
-                    onCancelledOrFailed()
+                    onCancelledOrFailed(SecretAuthFailure.UserCancelled)
                 }
             }
 
@@ -295,7 +342,7 @@ class BackupRestoreSheetTest {
         val spyAuthenticator =
             SecretAuthenticator { _, _, _, _, onCancelledOrFailed ->
                 authCallCount.incrementAndGet()
-                onCancelledOrFailed()
+                onCancelledOrFailed(SecretAuthFailure.UserCancelled)
             }
 
         composeRule.setContent {

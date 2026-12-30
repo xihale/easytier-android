@@ -3,15 +3,68 @@ package com.easytier.android.util
 import android.app.KeyguardManager
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.res.Resources
 import android.os.Build
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.runtime.compositionLocalOf
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import com.easytier.android.R
+import java.util.concurrent.Executor
 
 /**
- * 敏感操作（查看密钥、导出 TOML / 二维码）身份验证边界，便于 Compose 单元测试注入替身。
+ * 生物识别 / 设备凭据验证失败分类，区分用户主动取消与需要反馈/恢复指引的系统故障。
+ */
+sealed interface SecretAuthFailure {
+    /** 用户主动取消（返回键、负向按钮或系统取消）。 */
+    data object UserCancelled : SecretAuthFailure
+
+    /** 多次尝试失败触发临时锁定（通常需等待片刻后重试或改用设备锁屏凭据）。 */
+    data object TemporaryLockout : SecretAuthFailure
+
+    /** 多次尝试失败触发永久锁定（需先使用设备锁屏凭据解锁后恢复生物识别）。 */
+    data object PermanentLockout : SecretAuthFailure
+
+    /** 当前环境无法使用生物识别或设备凭据（硬件不可用、未录入凭据或宿主 Activity 不可用）。 */
+    data object AuthenticatorUnavailable : SecretAuthFailure
+
+    /** 其他认证失败或提示框拉起异常；[detail] 为经清洗的单行系统提示文案（不含堆栈）。 */
+    data class Error(
+        val detail: String? = null,
+    ) : SecretAuthFailure
+}
+
+internal fun SecretAuthFailure.toUserMessage(resources: Resources): String? =
+    when (this) {
+        SecretAuthFailure.UserCancelled -> {
+            null
+        }
+
+        SecretAuthFailure.TemporaryLockout -> {
+            resources.getString(R.string.biometric_auth_error_temporary_lockout)
+        }
+
+        SecretAuthFailure.PermanentLockout -> {
+            resources.getString(R.string.biometric_auth_error_permanent_lockout)
+        }
+
+        SecretAuthFailure.AuthenticatorUnavailable -> {
+            resources.getString(R.string.biometric_auth_error_unavailable)
+        }
+
+        is SecretAuthFailure.Error -> {
+            val sanitized = BiometricSecretGuard.sanitizeErrorDetail(detail)
+            if (sanitized != null) {
+                resources.getString(R.string.biometric_auth_error_generic_with_detail, sanitized)
+            } else {
+                resources.getString(R.string.biometric_auth_error_generic)
+            }
+        }
+    }
+
+/**
+ * 敏感操作（查看密钥、导出 TOML / 二维码、应用锁）身份验证边界，便于 Compose 单元测试注入替身。
  */
 internal fun interface SecretAuthenticator {
     fun authenticate(
@@ -19,7 +72,7 @@ internal fun interface SecretAuthenticator {
         title: String,
         subtitle: String?,
         onAuthenticated: () -> Unit,
-        onCancelledOrFailed: () -> Unit,
+        onCancelledOrFailed: (SecretAuthFailure) -> Unit,
     )
 }
 
@@ -38,12 +91,39 @@ object BiometricSecretGuard : SecretAuthenticator {
         BiometricManager.Authenticators.BIOMETRIC_WEAK or
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
+    private const val MAX_ERROR_DETAIL_LENGTH = 160
+
     override fun authenticate(
         context: Context,
         title: String,
         subtitle: String?,
         onAuthenticated: () -> Unit,
-        onCancelledOrFailed: () -> Unit,
+        onCancelledOrFailed: (SecretAuthFailure) -> Unit,
+    ) {
+        authenticateWithLauncher(
+            context = context,
+            title = title,
+            subtitle = subtitle,
+            onAuthenticated = onAuthenticated,
+            onCancelledOrFailed = onCancelledOrFailed,
+            promptLauncher = { activity, executor, callback, promptInfo ->
+                BiometricPrompt(activity, executor, callback).authenticate(promptInfo)
+            },
+        )
+    }
+
+    internal fun authenticateWithLauncher(
+        context: Context,
+        title: String,
+        subtitle: String?,
+        onAuthenticated: () -> Unit,
+        onCancelledOrFailed: (SecretAuthFailure) -> Unit,
+        promptLauncher: (
+            FragmentActivity,
+            Executor,
+            BiometricPrompt.AuthenticationCallback,
+            BiometricPrompt.PromptInfo,
+        ) -> Unit,
     ) {
         if (!isDeviceSecure(context)) {
             onAuthenticated()
@@ -52,7 +132,7 @@ object BiometricSecretGuard : SecretAuthenticator {
 
         val activity = context.findFragmentActivity()
         if (activity == null || activity.isFinishing || activity.isDestroyed) {
-            onCancelledOrFailed()
+            onCancelledOrFailed(SecretAuthFailure.AuthenticatorUnavailable)
             return
         }
 
@@ -61,7 +141,7 @@ object BiometricSecretGuard : SecretAuthenticator {
             if (!isDeviceSecure(activity)) {
                 onAuthenticated()
             } else {
-                onCancelledOrFailed()
+                onCancelledOrFailed(SecretAuthFailure.AuthenticatorUnavailable)
             }
             return
         }
@@ -80,7 +160,7 @@ object BiometricSecretGuard : SecretAuthenticator {
                     if (errorCode == BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL && !isDeviceSecure(activity)) {
                         onAuthenticated()
                     } else {
-                        onCancelledOrFailed()
+                        onCancelledOrFailed(classifyAuthenticationError(errorCode, errString))
                     }
                 }
             }
@@ -97,14 +177,62 @@ object BiometricSecretGuard : SecretAuthenticator {
                 .build()
 
         runCatching {
-            BiometricPrompt(activity, executor, callback).authenticate(promptInfo)
+            promptLauncher(activity, executor, callback, promptInfo)
         }.onFailure {
             if (!isDeviceSecure(activity)) {
                 onAuthenticated()
             } else {
-                onCancelledOrFailed()
+                onCancelledOrFailed(SecretAuthFailure.Error(detail = null))
             }
         }
+    }
+
+    internal fun classifyAuthenticationError(
+        errorCode: Int,
+        errString: CharSequence? = null,
+    ): SecretAuthFailure =
+        when (errorCode) {
+            BiometricPrompt.ERROR_USER_CANCELED,
+            BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+            BiometricPrompt.ERROR_CANCELED,
+            -> {
+                SecretAuthFailure.UserCancelled
+            }
+
+            BiometricPrompt.ERROR_LOCKOUT -> {
+                SecretAuthFailure.TemporaryLockout
+            }
+
+            BiometricPrompt.ERROR_LOCKOUT_PERMANENT -> {
+                SecretAuthFailure.PermanentLockout
+            }
+
+            BiometricPrompt.ERROR_HW_UNAVAILABLE,
+            BiometricPrompt.ERROR_HW_NOT_PRESENT,
+            BiometricPrompt.ERROR_NO_BIOMETRICS,
+            BiometricPrompt.ERROR_NO_DEVICE_CREDENTIAL,
+            -> {
+                SecretAuthFailure.AuthenticatorUnavailable
+            }
+
+            else -> {
+                SecretAuthFailure.Error(detail = sanitizeErrorDetail(errString))
+            }
+        }
+
+    internal fun sanitizeErrorDetail(raw: CharSequence?): String? {
+        val text = raw?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (text.length > MAX_ERROR_DETAIL_LENGTH) return null
+        if (text.contains('\n') || text.contains('\r')) return null
+        if (text.contains("Exception") ||
+            text.contains("java.") ||
+            text.contains("android.") ||
+            text.contains("androidx.") ||
+            text.contains("kotlin.")
+        ) {
+            return null
+        }
+        return text
     }
 
     internal fun isDeviceSecure(context: Context): Boolean {
