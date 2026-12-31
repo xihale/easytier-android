@@ -1268,69 +1268,6 @@ class BackupRestoreSheetTest {
     }
 
     @Test
-    fun `RestoreBackupTabContent syncs passphrase edits, visibility toggle, and external clear`() {
-        val context = ApplicationProvider.getApplicationContext<Context>()
-        val encryptedInspection =
-            BackupInspection(
-                header = BackupEnvelopeHeader(encrypted = true),
-                rawBytes = byteArrayOf(1, 2, 3),
-            )
-        var passphrase by mutableStateOf("")
-        var passphraseVisible by mutableStateOf(false)
-
-        composeRule.setContent {
-            EasyTierTheme {
-                Column {
-                    RestoreBackupTabContent(
-                        currentSummary = testSummary(hasNetworkSecrets = false),
-                        selectedFileName = "mesh.etbackup",
-                        inspectedBackup = encryptedInspection,
-                        passphrase = passphrase,
-                        passphraseVisible = passphraseVisible,
-                        preparedRestore = null,
-                        restoredSummary = null,
-                        serviceActive = false,
-                        errorMessage = null,
-                        isBusy = false,
-                        onChooseFile = {},
-                        onPassphraseChange = { passphrase = it },
-                        onTogglePassphraseVisibility = { passphraseVisible = !passphraseVisible },
-                        onUnlockClick = {},
-                        onConfirmRestore = {},
-                        onResetSelection = {},
-                        onDone = {},
-                    )
-                }
-            }
-        }
-
-        val restoreField = composeRule.onNodeWithText(context.getString(R.string.backup_passphrase_label))
-        restoreField.performTextInput("top-secret")
-        composeRule.waitForIdle()
-        assertEquals("top-secret", passphrase)
-
-        composeRule
-            .onNodeWithContentDescription(context.getString(R.string.backup_cd_toggle_passphrase))
-            .performSemanticsAction(SemanticsActions.OnClick)
-        composeRule.waitForIdle()
-        assertTrue(passphraseVisible)
-        restoreField.assertTextEquals(
-            context.getString(R.string.backup_passphrase_label),
-            "top-secret",
-        )
-
-        // External reset (e.g., clearSensitiveState or unlock reset) immediately clears the secure field buffer
-        composeRule.runOnUiThread {
-            passphrase = ""
-        }
-        composeRule.waitForIdle()
-        restoreField.assertTextEquals(
-            context.getString(R.string.backup_passphrase_label),
-            "",
-        )
-    }
-
-    @Test
     fun `RestoreBackupTabContent renders SplitTunnelMode Off and disables primary buttons while busy`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val splitOffSummary =
@@ -1426,5 +1363,68 @@ class BackupRestoreSheetTest {
         composeRule
             .onNodeWithText(context.getString(R.string.backup_action_choose_file))
             .assertIsNotEnabled()
+    }
+
+    @Test
+    fun `RestoreBackupTabContent syncs passphrase edits, visibility toggle, and external clear`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val encryptedInspection =
+            BackupInspection(
+                header = BackupEnvelopeHeader(encrypted = true),
+                rawBytes = byteArrayOf(1, 2, 3),
+            )
+        var passphrase by mutableStateOf("")
+        var passphraseVisible by mutableStateOf(false)
+
+        composeRule.setContent {
+            EasyTierTheme {
+                Column {
+                    RestoreBackupTabContent(
+                        currentSummary = testSummary(hasNetworkSecrets = false),
+                        selectedFileName = "mesh.etbackup",
+                        inspectedBackup = encryptedInspection,
+                        passphrase = passphrase,
+                        passphraseVisible = passphraseVisible,
+                        preparedRestore = null,
+                        restoredSummary = null,
+                        serviceActive = false,
+                        errorMessage = null,
+                        isBusy = false,
+                        onChooseFile = {},
+                        onPassphraseChange = { passphrase = it },
+                        onTogglePassphraseVisibility = { passphraseVisible = !passphraseVisible },
+                        onUnlockClick = {},
+                        onConfirmRestore = {},
+                        onResetSelection = {},
+                        onDone = {},
+                    )
+                }
+            }
+        }
+
+        val restoreField = composeRule.onNodeWithText(context.getString(R.string.backup_passphrase_label))
+        restoreField.performTextInput("top-secret")
+        composeRule.waitForIdle()
+        assertEquals("top-secret", passphrase)
+
+        composeRule
+            .onNodeWithContentDescription(context.getString(R.string.backup_cd_toggle_passphrase))
+            .performSemanticsAction(SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertTrue(passphraseVisible)
+        restoreField.assertTextEquals(
+            context.getString(R.string.backup_passphrase_label),
+            "top-secret",
+        )
+
+        // External reset (e.g., clearSensitiveState or unlock reset) immediately clears the secure field buffer
+        composeRule.runOnUiThread {
+            passphrase = ""
+        }
+        composeRule.waitForIdle()
+        restoreField.assertTextEquals(
+            context.getString(R.string.backup_passphrase_label),
+            "",
+        )
     }
 }
