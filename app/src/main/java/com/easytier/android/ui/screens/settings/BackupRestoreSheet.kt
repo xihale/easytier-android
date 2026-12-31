@@ -24,8 +24,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
+import androidx.compose.foundation.text.input.setTextAndPlaceCursorAtEnd
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Warning
@@ -37,18 +40,21 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -67,8 +73,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.LifecycleOwner
 import com.easytier.android.R
@@ -576,6 +580,35 @@ private fun SegmentedPillTab(
 }
 
 @Composable
+private fun rememberSyncedPassphraseState(
+    value: String,
+    onValueChange: (String) -> Unit,
+): TextFieldState {
+    val state = remember { TextFieldState(initialText = value) }
+    val currentValue by rememberUpdatedState(value)
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+
+    DisposableEffect(state) {
+        onDispose {
+            state.clearText()
+        }
+    }
+    LaunchedEffect(value) {
+        if (state.text.toString() != value) {
+            state.setTextAndPlaceCursorAtEnd(value)
+        }
+    }
+    LaunchedEffect(state) {
+        snapshotFlow { state.text.toString() }.collect { text ->
+            if (text != currentValue) {
+                currentOnValueChange(text)
+            }
+        }
+    }
+    return state
+}
+
+@Composable
 private fun CreateBackupTabContent(
     summary: BackupSummary,
     encryptWithPassword: Boolean,
@@ -608,15 +641,27 @@ private fun CreateBackupTabContent(
     Spacer(Modifier.height(12.dp))
 
     if (encryptWithPassword) {
-        val visualTransformation =
-            if (passphraseVisible) VisualTransformation.None else PasswordVisualTransformation()
-        OutlinedTextField(
-            value = passphrase,
-            onValueChange = onPassphraseChange,
+        val passphraseState =
+            rememberSyncedPassphraseState(
+                value = passphrase,
+                onValueChange = onPassphraseChange,
+            )
+        val confirmPassphraseState =
+            rememberSyncedPassphraseState(
+                value = confirmPassphrase,
+                onValueChange = onConfirmPassphraseChange,
+            )
+        val textObfuscationMode =
+            if (passphraseVisible) {
+                TextObfuscationMode.Visible
+            } else {
+                TextObfuscationMode.Hidden
+            }
+        OutlinedSecureTextField(
+            state = passphraseState,
             enabled = !isBusy,
-            singleLine = true,
             label = { Text(stringResource(R.string.backup_passphrase_label)) },
-            visualTransformation = visualTransformation,
+            textObfuscationMode = textObfuscationMode,
             keyboardOptions =
                 KeyboardOptions(
                     keyboardType = KeyboardType.Password,
@@ -636,25 +681,20 @@ private fun CreateBackupTabContent(
 
         Spacer(Modifier.height(12.dp))
 
-        OutlinedTextField(
-            value = confirmPassphrase,
-            onValueChange = onConfirmPassphraseChange,
+        OutlinedSecureTextField(
+            state = confirmPassphraseState,
             enabled = !isBusy,
-            singleLine = true,
             isError = errorMessage != null,
             label = { Text(stringResource(R.string.backup_confirm_passphrase_label)) },
-            visualTransformation = visualTransformation,
+            textObfuscationMode = textObfuscationMode,
             keyboardOptions =
                 KeyboardOptions(
                     keyboardType = KeyboardType.Password,
                     imeAction = ImeAction.Done,
                 ),
-            keyboardActions =
-                KeyboardActions(
-                    onDone = {
-                        if (!isBusy) onSaveClick()
-                    },
-                ),
+            onKeyboardAction = {
+                if (!isBusy) onSaveClick()
+            },
             shape = RoundedCornerShape(12.dp),
             modifier = Modifier.fillMaxWidth(),
         )
@@ -1082,26 +1122,30 @@ internal fun RestoreBackupTabContent(
 
             Spacer(Modifier.height(10.dp))
 
-            OutlinedTextField(
-                value = passphrase,
-                onValueChange = onPassphraseChange,
+            val restorePassphraseState =
+                rememberSyncedPassphraseState(
+                    value = passphrase,
+                    onValueChange = onPassphraseChange,
+                )
+            OutlinedSecureTextField(
+                state = restorePassphraseState,
                 enabled = !isBusy,
-                singleLine = true,
                 isError = errorMessage != null,
                 label = { Text(stringResource(R.string.backup_passphrase_label)) },
-                visualTransformation =
-                    if (passphraseVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                textObfuscationMode =
+                    if (passphraseVisible) {
+                        TextObfuscationMode.Visible
+                    } else {
+                        TextObfuscationMode.Hidden
+                    },
                 keyboardOptions =
                     KeyboardOptions(
                         keyboardType = KeyboardType.Password,
                         imeAction = ImeAction.Done,
                     ),
-                keyboardActions =
-                    KeyboardActions(
-                        onDone = {
-                            if (!isBusy) onUnlockClick()
-                        },
-                    ),
+                onKeyboardAction = {
+                    if (!isBusy) onUnlockClick()
+                },
                 trailingIcon = {
                     IconButton(onClick = onTogglePassphraseVisibility) {
                         Icon(
