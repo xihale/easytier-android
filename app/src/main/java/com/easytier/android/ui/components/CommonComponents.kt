@@ -483,16 +483,7 @@ private fun PulsingStatusDot(
     color: Color,
     modifier: Modifier,
     size: Dp,
-    animate: Boolean = true,
 ) {
-    if (!animate) {
-        Box(
-            modifier
-                .size(size)
-                .background(color, CircleShape),
-        )
-        return
-    }
     val sharedProgress = LocalSharedPulseProgress.current
     val progressState: State<Float> =
         if (sharedProgress != null) {
