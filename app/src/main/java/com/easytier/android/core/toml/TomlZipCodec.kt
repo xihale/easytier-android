@@ -1,5 +1,6 @@
 package com.easytier.android.core.toml
 
+import com.easytier.android.core.archive.ZipEntrySafety
 import com.easytier.android.data.model.SavedNetwork
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -233,20 +234,54 @@ object TomlZipCodec {
                             }
 
                             val rawName = entry.name
-                            validateEntryName(rawName)
+                            ZipEntrySafety.validateEntryName(rawName) { violation ->
+                                when (violation) {
+                                    ZipEntrySafety.PathViolation.EMPTY_NAME -> {
+                                        throw ZipSecurityException("ZIP entry has an empty name")
+                                    }
+
+                                    ZipEntrySafety.PathViolation.NOT_RELATIVE -> {
+                                        throw ZipSecurityException("ZIP entry path must be relative: $rawName")
+                                    }
+
+                                    ZipEntrySafety.PathViolation.UNSAFE_CHARACTERS -> {
+                                        throw ZipSecurityException("Unsafe ZIP entry path rejected: $rawName")
+                                    }
+
+                                    ZipEntrySafety.PathViolation.ESCAPES_ROOT -> {
+                                        throw ZipSecurityException("ZIP entry resolves outside archive root: $rawName")
+                                    }
+                                }
+                            }
 
                             if (entry.isDirectory || rawName.endsWith("/") || isMacOsMetadata(rawName)) {
                                 continue
                             }
 
                             val bytes =
-                                readBoundedEntryBytes(
+                                ZipEntrySafety.readBoundedEntryBytes(
                                     zis = zis,
-                                    entryName = rawName,
                                     maxEntryBytes = maxEntryBytes,
                                     remainingTotalBytes = maxTotalBytes - totalBytesRead,
-                                    maxTotalBytes = maxTotalBytes,
-                                )
+                                ) { violation ->
+                                    when (violation) {
+                                        ZipEntrySafety.SizeViolation.ENTRY_SIZE -> {
+                                            throw ZipLimitExceededException(
+                                                message =
+                                                    "ZIP entry '$rawName' exceeds maximum size of $maxEntryBytes bytes",
+                                                reason = ZipLimitExceededException.LimitReason.ENTRY_SIZE,
+                                            )
+                                        }
+
+                                        ZipEntrySafety.SizeViolation.TOTAL_SIZE -> {
+                                            throw ZipLimitExceededException(
+                                                message =
+                                                    "ZIP archive exceeds maximum total uncompressed size of $maxTotalBytes bytes",
+                                                reason = ZipLimitExceededException.LimitReason.TOTAL_SIZE,
+                                            )
+                                        }
+                                    }
+                                }
                             totalBytesRead += bytes.size
 
                             when {
@@ -326,75 +361,10 @@ object TomlZipCodec {
         }
     }
 
-    private fun validateEntryName(rawName: String) {
-        if (rawName.isBlank()) {
-            throw ZipSecurityException("ZIP entry has an empty name")
-        }
-        if (rawName.startsWith("/") || rawName.startsWith("\\")) {
-            throw ZipSecurityException("ZIP entry path must be relative: $rawName")
-        }
-        if (rawName.contains("..") || rawName.contains("\\") || rawName.contains('\u0000')) {
-            throw ZipSecurityException("Unsafe ZIP entry path rejected: $rawName")
-        }
-        var depth = 0
-        for (segment in rawName.split('/')) {
-            if (segment.isEmpty() || segment == ".") {
-                continue
-            }
-            if (segment == "..") {
-                depth--
-                if (depth < 0) {
-                    throw ZipSecurityException("ZIP entry resolves outside archive root: $rawName")
-                }
-                continue
-            }
-            if (isWindowsDrivePrefix(segment)) {
-                throw ZipSecurityException("ZIP entry path must be relative: $rawName")
-            }
-            depth++
-        }
-    }
-
-    private fun isWindowsDrivePrefix(segment: String): Boolean =
-        segment.length >= 2 &&
-            segment[1] == ':' &&
-            (segment[0] in 'A'..'Z' || segment[0] in 'a'..'z')
-
     private fun isMacOsMetadata(rawName: String): Boolean {
         if (rawName.startsWith("__MACOSX/")) return true
         val fileName = rawName.substringAfterLast('/')
         return fileName.startsWith("._")
-    }
-
-    private fun readBoundedEntryBytes(
-        zis: ZipInputStream,
-        entryName: String,
-        maxEntryBytes: Int,
-        remainingTotalBytes: Int,
-        maxTotalBytes: Int,
-    ): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var entryRead = 0
-        while (true) {
-            val read = zis.read(buffer)
-            if (read == -1) break
-            if (read > maxEntryBytes - entryRead) {
-                throw ZipLimitExceededException(
-                    message = "ZIP entry '$entryName' exceeds maximum size of $maxEntryBytes bytes",
-                    reason = ZipLimitExceededException.LimitReason.ENTRY_SIZE,
-                )
-            }
-            if (read > remainingTotalBytes - entryRead) {
-                throw ZipLimitExceededException(
-                    message = "ZIP archive exceeds maximum total uncompressed size of $maxTotalBytes bytes",
-                    reason = ZipLimitExceededException.LimitReason.TOTAL_SIZE,
-                )
-            }
-            out.write(buffer, 0, read)
-            entryRead += read
-        }
-        return out.toByteArray()
     }
 
     private fun parseManifestInto(
