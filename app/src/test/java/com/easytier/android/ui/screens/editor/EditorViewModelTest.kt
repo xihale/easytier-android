@@ -20,6 +20,7 @@ import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Before
 import org.junit.Test
+import java.security.SecureRandom
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class EditorViewModelTest {
@@ -845,4 +846,51 @@ class EditorViewModelTest {
                 vm.network.value?.splitTunnelOverride,
             )
         }
+
+    @Test
+    fun nextDefaultNetworkNameFormatsLowercaseHexAndPreservesLeadingZeros() {
+        val fixedRandom =
+            FixedBytesSecureRandom(
+                listOf(byteArrayOf(0x00, 0x0a, 0x5f, 0xff.toByte())),
+            )
+
+        val generated = nextDefaultNetworkName(existingNames = emptyList(), random = fixedRandom)
+
+        assertEquals("mesh-000a5fff", generated)
+        assertEquals(1, fixedRandom.calls)
+    }
+
+    @Test
+    fun nextDefaultNetworkNameRetriesCaseInsensitiveCollisions() {
+        val fixedRandom =
+            FixedBytesSecureRandom(
+                listOf(
+                    byteArrayOf(0x00, 0x0a, 0x5f, 0xff.toByte()),
+                    byteArrayOf(0xde.toByte(), 0xad.toByte(), 0xbe.toByte(), 0xef.toByte()),
+                    byteArrayOf(0x01, 0x23, 0x45, 0x67),
+                ),
+            )
+
+        val generated =
+            nextDefaultNetworkName(
+                existingNames = listOf("  MESH-000A5FFF  ", "mesh-deadbeef"),
+                random = fixedRandom,
+            )
+
+        assertEquals("mesh-01234567", generated)
+        assertEquals(3, fixedRandom.calls)
+    }
+
+    private class FixedBytesSecureRandom(
+        private val sequence: List<ByteArray>,
+    ) : SecureRandom() {
+        var calls: Int = 0
+            private set
+
+        override fun nextBytes(bytes: ByteArray) {
+            val source = sequence[calls]
+            calls++
+            source.copyInto(bytes)
+        }
+    }
 }

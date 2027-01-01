@@ -862,7 +862,7 @@ internal class NetworkConnectivityMonitor internal constructor(
                 if (!route.isDefaultRoute) continue
                 val gateway = route.gateway ?: continue
                 if (gateway.isAnyLocalAddress) continue
-                defaultGateways.add(bytesToHex(gateway.address))
+                defaultGateways.add(gateway.address.toHexString())
             }
 
             return RouteFingerprint(
@@ -893,17 +893,6 @@ internal class NetworkConnectivityMonitor internal constructor(
                 prefix = (prefix shl 8) or (bytes[i].toLong() and 0xFFL)
             }
             return prefix
-        }
-
-        private fun bytesToHex(bytes: ByteArray): String {
-            val hexChars = "0123456789abcdef"
-            val result = CharArray(bytes.size * 2)
-            for (i in bytes.indices) {
-                val value = bytes[i].toInt() and 0xFF
-                result[i * 2] = hexChars[value ushr 4]
-                result[i * 2 + 1] = hexChars[value and 0x0F]
-            }
-            return String(result)
         }
     }
 }
