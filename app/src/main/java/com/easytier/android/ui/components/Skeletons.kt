@@ -73,8 +73,8 @@ fun SkeletonBox(
 /** 模拟分组表单卡片（标签 + 输入框占位），用于配置编辑器等异步加载表单页。 */
 @Composable
 fun SkeletonFormSection(
-    fieldCount: Int = 3,
     modifier: Modifier = Modifier,
+    fieldCount: Int = 3,
 ) {
     val placeholderColor = rememberSkeletonPulseColor()
     Column(modifier = modifier.fillMaxWidth()) {

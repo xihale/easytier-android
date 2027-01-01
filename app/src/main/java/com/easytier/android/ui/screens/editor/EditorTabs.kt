@@ -1258,8 +1258,8 @@ private fun NetworkingMethodControl(
 internal fun PublicServerField(
     publicServerUrl: String?,
     update: ((NetworkConfig) -> NetworkConfig) -> Unit,
-    error: String? = null,
     modifier: Modifier = Modifier,
+    error: String? = null,
 ) {
     Column(CardInnerModifier.then(modifier)) {
         OutlinedTextField(

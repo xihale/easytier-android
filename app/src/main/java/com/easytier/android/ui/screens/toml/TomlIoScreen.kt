@@ -437,6 +437,7 @@ fun TomlIoScreen(
     networks: List<SavedNetwork>,
     onBack: () -> Unit,
     onImported: (TomlImportAction) -> Unit,
+    modifier: Modifier = Modifier,
     initialMode: TomlIoMode = TomlIoMode.Import,
     initialNetworkId: String? = null,
     selectedExportNetworkIds: List<String>? = null,
@@ -451,7 +452,6 @@ fun TomlIoScreen(
     lockMode: Boolean = false,
     draftNetwork: SavedNetwork? = null,
     onBatchImported: (List<BatchImportNetwork>) -> Unit = {},
-    modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
     val resources = LocalResources.current

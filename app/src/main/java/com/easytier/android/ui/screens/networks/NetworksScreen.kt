@@ -2577,6 +2577,7 @@ internal fun NetworkRow(
     onToggleEnabled: (Boolean) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
     onTogglePinned: (Boolean) -> Unit = {},
     onDuplicate: () -> Unit = {},
     onExport: () -> Unit = {},
@@ -2675,7 +2676,7 @@ internal fun NetworkRow(
 
     Box(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .semantics {
                     if (!isSelectionMode && !isDragging) {

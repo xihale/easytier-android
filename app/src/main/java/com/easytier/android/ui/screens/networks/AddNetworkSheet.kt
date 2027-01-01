@@ -94,10 +94,10 @@ internal fun AddNetworkSheet(
 internal fun AddNetworkSheetContent(
     onScanQr: () -> Unit,
     onImportFile: () -> Unit,
-    onImportUrl: () -> Unit = {},
     onCreateManual: () -> Unit,
     onPasteToml: () -> Unit,
     modifier: Modifier = Modifier,
+    onImportUrl: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val inputModeManager = LocalInputModeManager.current
