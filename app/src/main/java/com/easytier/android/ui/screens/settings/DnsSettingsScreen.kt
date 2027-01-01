@@ -856,10 +856,11 @@ internal fun ServerRow(
     server: String,
     isDragging: Boolean,
     dragOffsetYProvider: () -> Float,
-    dragHandleModifier: Modifier,
     onMeasured: (Int) -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit,
+    modifier: Modifier = Modifier,
+    dragHandleModifier: Modifier = Modifier,
     onMoveUp: (() -> Unit)? = null,
     onMoveDown: (() -> Unit)? = null,
 ) {
@@ -906,7 +907,7 @@ internal fun ServerRow(
 
     Surface(
         modifier =
-            Modifier
+            modifier
                 .fillMaxWidth()
                 .zIndex(if (isDragging) 1f else 0f)
                 .onSizeChanged { onMeasured(it.height) }

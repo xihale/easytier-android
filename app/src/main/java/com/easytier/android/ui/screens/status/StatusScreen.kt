@@ -3559,8 +3559,8 @@ private fun SheetKeyValueRow(
 private fun HeroMetricColumn(
     value: String,
     label: String,
-    valueColor: Color = MaterialTheme.colorScheme.onSurface,
     modifier: Modifier = Modifier,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface,
 ) {
     Column(modifier) {
         Text(

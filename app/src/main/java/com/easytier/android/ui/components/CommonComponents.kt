@@ -538,9 +538,9 @@ private fun PulsingStatusDot(
 @Composable
 fun PillBadge(
     text: String,
+    modifier: Modifier = Modifier,
     containerColor: Color = MaterialTheme.colorScheme.primaryContainer,
     labelColor: Color = MaterialTheme.colorScheme.onPrimaryContainer,
-    modifier: Modifier = Modifier,
     icon: ImageVector? = null,
 ) {
     Surface(
@@ -612,8 +612,8 @@ fun SectionHeader(
 fun EmptyState(
     icon: ImageVector,
     title: String,
-    hint: String? = null,
     modifier: Modifier = Modifier,
+    hint: String? = null,
     isLoading: Boolean = false,
     action: (@Composable () -> Unit)? = null,
 ) {
