@@ -6,7 +6,6 @@ import android.content.res.Resources
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
-import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -161,6 +160,7 @@ import com.easytier.android.util.SensitiveClipboard
 import com.easytier.android.util.hasCameraHardware
 import com.easytier.android.util.launchCreateDocumentSafely
 import com.easytier.android.util.launchOpenDocumentSafely
+import com.easytier.android.util.queryOpenableDisplayName
 import com.easytier.android.util.toUserMessage
 import com.easytier.android.util.withGlobalSecurePolicy
 import kotlinx.coroutines.CancellationException
@@ -3256,32 +3256,8 @@ internal suspend fun queryImportMetadata(
             } catch (_: Exception) {
                 null
             }
-        val displayName = queryDisplayName(context, uri, dispatcher)
+        val displayName = context.contentResolver.queryOpenableDisplayName(uri, dispatcher)
         mimeType to displayName
-    }
-
-internal suspend fun queryDisplayName(
-    context: Context,
-    uri: Uri,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-): String? =
-    withContext(dispatcher) {
-        try {
-            context.contentResolver
-                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) cursor.getString(idx) else null
-                    } else {
-                        null
-                    }
-                } ?: uri.lastPathSegment
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            uri.lastPathSegment
-        }
     }
 
 internal class ImportFileTooLargeException(

@@ -1,9 +1,7 @@
 package com.easytier.android.ui.screens.settings
 
-import android.content.Context
 import android.content.res.Resources
 import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -94,9 +92,8 @@ import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecureWindowEffect
 import com.easytier.android.util.launchCreateDocumentSafely
 import com.easytier.android.util.launchOpenDocumentSafely
+import com.easytier.android.util.queryOpenableDisplayName
 import com.easytier.android.util.toUserMessage
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -211,7 +208,7 @@ internal fun BackupRestoreSheet(
                 restoredSummary = null
                 inspectedBackup = null
                 restorePassphrase = ""
-                selectedFileName = resolveDisplayName(context, uri)
+                selectedFileName = context.contentResolver.queryOpenableDisplayName(uri)
                 val inspectResult = onInspectBackupUri(uri)
                 inspectResult
                     .onSuccess { inspection ->
@@ -1310,29 +1307,5 @@ internal fun formatBackupError(
 
         else -> {
             resources.getString(R.string.backup_err_invalid_format)
-        }
-    }
-
-internal suspend fun resolveDisplayName(
-    context: Context,
-    uri: Uri,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-): String? =
-    withContext(dispatcher) {
-        try {
-            context.contentResolver
-                .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        if (idx >= 0) cursor.getString(idx) else null
-                    } else {
-                        null
-                    }
-                } ?: uri.lastPathSegment
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            uri.lastPathSegment
         }
     }

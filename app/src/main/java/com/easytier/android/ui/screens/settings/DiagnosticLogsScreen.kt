@@ -1,9 +1,6 @@
 package com.easytier.android.ui.screens.settings
 
-import android.content.Context
 import android.content.Intent
-import android.net.Uri
-import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -104,6 +101,7 @@ import com.easytier.android.ui.icons.AppIcons
 import com.easytier.android.ui.theme.LocalStatusColors
 import com.easytier.android.util.SensitiveClipboard
 import com.easytier.android.util.launchCreateDocumentSafely
+import com.easytier.android.util.queryOpenableDisplayName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -375,35 +373,6 @@ internal fun mapLogcatFailureReason(error: Throwable): LogcatFailureReason =
         else -> LogcatFailureReason.UNKNOWN
     }
 
-internal suspend fun resolveSavedDisplayName(
-    context: Context,
-    uri: Uri,
-    fallbackFileName: String,
-    dispatcher: CoroutineDispatcher = Dispatchers.IO,
-): String =
-    withContext(dispatcher) {
-        val queriedName =
-            try {
-                context.contentResolver
-                    .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                    ?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0) cursor.getString(idx) else null
-                        } else {
-                            null
-                        }
-                    }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: Exception) {
-                null
-            }
-        queriedName?.takeIf { it.isNotBlank() }
-            ?: uri.lastPathSegment?.takeIf { it.isNotBlank() }
-            ?: fallbackFileName
-    }
-
 /** 诊断日志查看与导出页。 */
 @Composable
 fun DiagnosticLogsScreen(
@@ -483,11 +452,10 @@ internal fun DiagnosticLogsScreen(
                     }.fold(
                         onSuccess = {
                             val displayName =
-                                resolveSavedDisplayName(
-                                    context = context,
-                                    uri = uri,
-                                    fallbackFileName = defaultFileName,
-                                )
+                                context.contentResolver.queryOpenableDisplayName(
+                                    uri,
+                                    ignoreBlank = true,
+                                ) ?: defaultFileName
                             snackbar.showSnackbar(resources.getString(R.string.logs_saved, displayName))
                         },
                         onFailure = { err ->
