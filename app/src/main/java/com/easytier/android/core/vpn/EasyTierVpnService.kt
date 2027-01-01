@@ -513,22 +513,9 @@ class EasyTierVpnService : VpnService() {
                 }
             }
 
-            ReconnectOutcome.SkippedInactiveOrSleeping -> {
-                if (controller != null && !controller.serviceRunning.value) {
-                    stopVpn()
-                    stopSelf()
-                } else if (controller != null && controller.isSleeping.value) {
-                    enterForeground(getString(controller.currentSleepNotificationTextRes()))
-                } else {
-                    restoreNotificationAfterReconnect(
-                        controller = controller,
-                        previousSessionStartMs = previousSessionStartMs,
-                        previousTrafficSummary = previousTrafficSummary,
-                    )
-                }
-            }
-
-            ReconnectOutcome.NoRunningNetworks -> {
+            ReconnectOutcome.SkippedInactiveOrSleeping,
+            ReconnectOutcome.NoRunningNetworks,
+            -> {
                 if (controller != null && !controller.serviceRunning.value) {
                     stopVpn()
                     stopSelf()
@@ -1347,6 +1334,44 @@ class EasyTierVpnService : VpnService() {
 
         internal fun extractSessionStartMs(intent: Intent?): Long? = intent?.getLongExtra(EXTRA_SESSION_START_MS, 0L)?.takeIf { it > 0L }
 
+        private fun startWithSharedExtras(
+            context: Context,
+            instanceName: String,
+            displayName: String,
+            activeNetworkNames: List<String>,
+            exitNodeLabel: String?,
+            ipv4Cidr: String,
+            magicDns: Boolean,
+            dnsZone: String?,
+            mtu: Int,
+            splitTunnelMode: SplitTunnelMode,
+            splitTunnelApps: List<String>,
+            configureExtras: Intent.() -> Unit,
+        ) {
+            val normalizedActiveNames =
+                normalizeActiveNetworkNames(
+                    activeNetworkNames = activeNetworkNames,
+                    fallbackInstanceName = displayName,
+                )
+            val normalizedExitNodeLabel = normalizeExitNodeLabel(exitNodeLabel)
+            val intent =
+                Intent(context, EasyTierVpnService::class.java)
+                    .putExtra(EXTRA_INSTANCE_NAME, instanceName)
+                    .putExtra(EXTRA_DISPLAY_NAME, displayName)
+                    .putStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES, ArrayList(normalizedActiveNames))
+                    .putExtra(EXTRA_EXIT_NODE_LABEL, normalizedExitNodeLabel)
+                    .putExtra(EXTRA_IPV4, ipv4Cidr)
+                    .putExtra(EXTRA_MAGIC_DNS, magicDns)
+                    .putExtra(EXTRA_DNS_ZONE, dnsZone)
+                    .putExtra(EXTRA_MTU, mtu)
+                    .putExtra(EXTRA_SPLIT_TUNNEL_MODE, splitTunnelMode.wireValue)
+                    .putStringArrayListExtra(EXTRA_SPLIT_TUNNEL_APPS, ArrayList(splitTunnelApps))
+                    .apply(configureExtras)
+            startGate.startForegroundService(context, intent) {
+                Log.e(TAG, "启动 EasyTierVpnService 失败: ${it.message}", it)
+            }
+        }
+
         /** 按 [TunSpec] 启动或平滑热更新系统 TUN（通过压缩原始数组透传 [ParsedCidr]）。 */
         internal fun start(
             context: Context,
@@ -1356,31 +1381,27 @@ class EasyTierVpnService : VpnService() {
             sessionStartWallClockMs: Long? = null,
             trafficSummary: String? = null,
         ) {
-            val normalizedExitNodeLabel = normalizeExitNodeLabel(exitNodeLabel)
             val normalizedTrafficSummary = normalizeTrafficSummary(trafficSummary)
-            val intent =
-                Intent(context, EasyTierVpnService::class.java)
-                    .putExtra(EXTRA_INSTANCE_NAME, spec.instanceName)
-                    .putExtra(EXTRA_DISPLAY_NAME, spec.displayName)
-                    .putStringArrayListExtra(
-                        EXTRA_ACTIVE_NETWORK_NAMES,
-                        ArrayList(normalizeActiveNetworkNames(activeNetworkNames, spec.displayName)),
-                    ).putExtra(EXTRA_EXIT_NODE_LABEL, normalizedExitNodeLabel)
-                    .putExtra(EXTRA_IPV4, spec.ipv4Cidr)
-                    .putExtra(EXTRA_MAGIC_DNS, spec.magicDns)
-                    .putExtra(EXTRA_DNS_ZONE, spec.dnsZone)
-                    .putExtra(EXTRA_MTU, spec.mtu)
-                    .putExtra(EXTRA_SPLIT_TUNNEL_MODE, spec.splitTunnelMode.wireValue)
-                    .putStringArrayListExtra(EXTRA_SPLIT_TUNNEL_APPS, ArrayList(spec.splitTunnelApps))
-                    .putExtra(EXTRA_PACKED_ROUTES, packRoutes(spec.routes))
-            if (sessionStartWallClockMs != null && sessionStartWallClockMs > 0L) {
-                intent.putExtra(EXTRA_SESSION_START_MS, sessionStartWallClockMs)
-            }
-            if (normalizedTrafficSummary != null) {
-                intent.putExtra(EXTRA_TRAFFIC_SUMMARY, normalizedTrafficSummary)
-            }
-            startGate.startForegroundService(context, intent) {
-                Log.e(TAG, "启动 EasyTierVpnService 失败: ${it.message}", it)
+            startWithSharedExtras(
+                context = context,
+                instanceName = spec.instanceName,
+                displayName = spec.displayName,
+                activeNetworkNames = activeNetworkNames,
+                exitNodeLabel = exitNodeLabel,
+                ipv4Cidr = spec.ipv4Cidr,
+                magicDns = spec.magicDns,
+                dnsZone = spec.dnsZone,
+                mtu = spec.mtu,
+                splitTunnelMode = spec.splitTunnelMode,
+                splitTunnelApps = spec.splitTunnelApps,
+            ) {
+                putExtra(EXTRA_PACKED_ROUTES, packRoutes(spec.routes))
+                if (sessionStartWallClockMs != null && sessionStartWallClockMs > 0L) {
+                    putExtra(EXTRA_SESSION_START_MS, sessionStartWallClockMs)
+                }
+                if (normalizedTrafficSummary != null) {
+                    putExtra(EXTRA_TRAFFIC_SUMMARY, normalizedTrafficSummary)
+                }
             }
         }
 
@@ -1481,27 +1502,20 @@ class EasyTierVpnService : VpnService() {
             activeNetworkNames: List<String> = listOf(displayName),
             exitNodeLabel: String? = null,
         ) {
-            val normalizedActiveNames =
-                normalizeActiveNetworkNames(
-                    activeNetworkNames = activeNetworkNames,
-                    fallbackInstanceName = displayName,
-                )
-            val normalizedExitNodeLabel = normalizeExitNodeLabel(exitNodeLabel)
-            val intent =
-                Intent(context, EasyTierVpnService::class.java)
-                    .putExtra(EXTRA_INSTANCE_NAME, instanceName)
-                    .putExtra(EXTRA_DISPLAY_NAME, displayName)
-                    .putStringArrayListExtra(EXTRA_ACTIVE_NETWORK_NAMES, ArrayList(normalizedActiveNames))
-                    .putExtra(EXTRA_EXIT_NODE_LABEL, normalizedExitNodeLabel)
-                    .putExtra(EXTRA_IPV4, ipv4Cidr)
-                    .putExtra(EXTRA_MAGIC_DNS, magicDns)
-                    .putExtra(EXTRA_DNS_ZONE, dnsZone)
-                    .putExtra(EXTRA_MTU, mtu)
-                    .putExtra(EXTRA_SPLIT_TUNNEL_MODE, splitTunnelMode.wireValue)
-                    .putStringArrayListExtra(EXTRA_SPLIT_TUNNEL_APPS, ArrayList(splitTunnelApps))
-                    .putStringArrayListExtra(EXTRA_PROXY_CIDRS, ArrayList(proxyCidrs))
-            startGate.startForegroundService(context, intent) {
-                Log.e(TAG, "启动 EasyTierVpnService 失败: ${it.message}", it)
+            startWithSharedExtras(
+                context = context,
+                instanceName = instanceName,
+                displayName = displayName,
+                activeNetworkNames = activeNetworkNames,
+                exitNodeLabel = exitNodeLabel,
+                ipv4Cidr = ipv4Cidr,
+                magicDns = magicDns,
+                dnsZone = dnsZone,
+                mtu = mtu,
+                splitTunnelMode = splitTunnelMode,
+                splitTunnelApps = splitTunnelApps,
+            ) {
+                putStringArrayListExtra(EXTRA_PROXY_CIDRS, ArrayList(proxyCidrs))
             }
         }
 

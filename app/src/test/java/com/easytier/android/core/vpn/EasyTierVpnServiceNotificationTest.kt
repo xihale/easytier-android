@@ -700,6 +700,82 @@ class EasyTierVpnServiceNotificationTest {
     }
 
     @Test
+    fun legacyCidrStartPopulatesSharedExtrasProxyCidrsAndNormalizesLabels() {
+        while (shadowOf(app).nextStartedService != null) {
+            // no-op
+        }
+
+        EasyTierVpnService.start(
+            context = app,
+            instanceName = "inst-home",
+            ipv4Cidr = "10.144.144.1/24",
+            proxyCidrs = listOf("192.168.1.0/24", "172.16.0.0/16"),
+            magicDns = true,
+            dnsZone = "et.net",
+            mtu = 1420,
+            splitTunnelMode = SplitTunnelMode.Exclude,
+            splitTunnelApps = listOf("com.example.a", "com.example.b"),
+            displayName = "Home",
+            activeNetworkNames = listOf("  Home  ", "", "Office", "Home", "   "),
+            exitNodeLabel = "  tokyo-gw  ",
+        )
+
+        val intent = shadowOf(app).nextStartedService
+        assertNotNull(intent)
+        assertEquals("inst-home", intent!!.getStringExtra(EasyTierVpnService.EXTRA_INSTANCE_NAME))
+        assertEquals("Home", intent.getStringExtra(EasyTierVpnService.EXTRA_DISPLAY_NAME))
+        assertEquals(
+            arrayListOf("Home", "Office"),
+            intent.getStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES),
+        )
+        assertEquals("tokyo-gw", intent.getStringExtra(EasyTierVpnService.EXTRA_EXIT_NODE_LABEL))
+        assertEquals("10.144.144.1/24", intent.getStringExtra(EasyTierVpnService.EXTRA_IPV4))
+        assertEquals(true, intent.getBooleanExtra(EasyTierVpnService.EXTRA_MAGIC_DNS, false))
+        assertEquals("et.net", intent.getStringExtra(EasyTierVpnService.EXTRA_DNS_ZONE))
+        assertEquals(1420, intent.getIntExtra(EasyTierVpnService.EXTRA_MTU, -1))
+        assertEquals(
+            SplitTunnelMode.Exclude.wireValue,
+            intent.getStringExtra(EasyTierVpnService.EXTRA_SPLIT_TUNNEL_MODE),
+        )
+        assertEquals(
+            arrayListOf("com.example.a", "com.example.b"),
+            intent.getStringArrayListExtra(EasyTierVpnService.EXTRA_SPLIT_TUNNEL_APPS),
+        )
+        assertEquals(
+            arrayListOf("192.168.1.0/24", "172.16.0.0/16"),
+            intent.getStringArrayListExtra(EasyTierVpnService.EXTRA_PROXY_CIDRS),
+        )
+        assertFalse(intent.hasExtra(EasyTierVpnService.EXTRA_PACKED_ROUTES))
+        assertFalse(intent.hasExtra(EasyTierVpnService.EXTRA_SESSION_START_MS))
+        assertFalse(intent.hasExtra(EasyTierVpnService.EXTRA_TRAFFIC_SUMMARY))
+        assertEquals(
+            listOf(
+                ClashRouteGenerator.parseNormalizedCidr("192.168.1.0/24")!!,
+                ClashRouteGenerator.parseNormalizedCidr("172.16.0.0/16")!!,
+            ),
+            EasyTierVpnService.extractRoutesFromIntent(intent),
+        )
+
+        EasyTierVpnService.start(
+            context = app,
+            instanceName = "inst-fallback",
+            ipv4Cidr = "10.144.144.2/24",
+            proxyCidrs = emptyList(),
+            displayName = "Fallback",
+            activeNetworkNames = listOf("   ", ""),
+            exitNodeLabel = "   ",
+        )
+
+        val fallbackIntent = shadowOf(app).nextStartedService
+        assertNotNull(fallbackIntent)
+        assertEquals(
+            arrayListOf("Fallback"),
+            fallbackIntent!!.getStringArrayListExtra(EasyTierVpnService.EXTRA_ACTIVE_NETWORK_NAMES),
+        )
+        assertNull(fallbackIntent.getStringExtra(EasyTierVpnService.EXTRA_EXIT_NODE_LABEL))
+    }
+
+    @Test
     fun actionUpdateNotificationUpdatesTextInPlaceWithoutRoutesOrRecreatingTun() {
         val service = Robolectric.buildService(EasyTierVpnService::class.java).create().get()
         val pipe = ParcelFileDescriptor.createPipe()
