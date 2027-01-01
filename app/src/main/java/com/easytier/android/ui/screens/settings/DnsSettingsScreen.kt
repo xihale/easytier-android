@@ -28,7 +28,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,10 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -83,6 +79,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.easytier.android.EasyTierApp
 import com.easytier.android.R
 import com.easytier.android.data.model.SavedNetwork
+import com.easytier.android.ui.components.AppAlertDialog
 import com.easytier.android.ui.components.AppSnackbarHost
 import com.easytier.android.ui.components.BackTopBar
 import com.easytier.android.ui.components.GroupedListItemSurface
@@ -667,53 +664,41 @@ internal fun DnsSettingsContent(
         val dnsDupMsg = stringResource(R.string.dns_dup_snack)
         val dnsInvalidMsg = stringResource(R.string.dns_invalid_snack)
         val dnsFieldLabel = stringResource(R.string.dns_add)
-        val dnsDialogTitleStyle =
-            MaterialTheme.typography.titleMedium.copy(
-                fontWeight = FontWeight.SemiBold,
-                letterSpacing = 0.sp,
-            )
+        val dnsValidator: (String) -> String? =
+            remember(dnsInvalidMsg) { { value -> if (!DnsServers.isValid(value)) dnsInvalidMsg else null } }
 
         if (showAddDialog) {
-            ListItemEditDialog(
+            DnsListEntryEditDialog(
                 title = stringResource(R.string.dns_add_server),
                 label = dnsFieldLabel,
                 initialValue = "",
                 placeholder = DnsServers.DEFAULT_SERVER,
                 quickPrefixes = DNS_QUICK_PREFIXES,
-                monospace = true,
                 existingItems = dnsServers,
                 editingIndex = -1,
-                validator = { value -> if (!DnsServers.isValid(value)) dnsInvalidMsg else null },
+                validator = dnsValidator,
+                duplicateError = dnsDupMsg,
                 onDismiss = { showAddDialog = false },
                 onConfirm = { newUrl ->
                     onSetDnsServers(dnsServers + newUrl)
                     showAddDialog = false
                 },
-                duplicateError = dnsDupMsg,
-                shape = RoundedCornerShape(16.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                tonalElevation = 0.dp,
-                titleStyle = dnsDialogTitleStyle,
-                fieldSpacing = 12.dp,
-                textFieldShape = RoundedCornerShape(12.dp),
-                placeholderFontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
                 properties = dialogProperties,
             )
         }
 
         val activeIndex = editingIndex
         if (activeIndex != null && activeIndex in dnsServers.indices) {
-            ListItemEditDialog(
+            DnsListEntryEditDialog(
                 title = stringResource(R.string.dns_edit_title),
                 label = dnsFieldLabel,
                 initialValue = dnsServers[activeIndex],
                 placeholder = DnsServers.DEFAULT_SERVER,
                 quickPrefixes = DNS_QUICK_PREFIXES,
-                monospace = true,
                 existingItems = dnsServers,
                 editingIndex = activeIndex,
-                validator = { value -> if (!DnsServers.isValid(value)) dnsInvalidMsg else null },
+                validator = dnsValidator,
+                duplicateError = dnsDupMsg,
                 onDismiss = { editingIndex = null },
                 onConfirm = { newUrl ->
                     onSetDnsServers(
@@ -721,15 +706,6 @@ internal fun DnsSettingsContent(
                     )
                     editingIndex = null
                 },
-                duplicateError = dnsDupMsg,
-                shape = RoundedCornerShape(16.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                tonalElevation = 0.dp,
-                titleStyle = dnsDialogTitleStyle,
-                fieldSpacing = 12.dp,
-                textFieldShape = RoundedCornerShape(12.dp),
-                placeholderFontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
                 properties = dialogProperties,
             )
         }
@@ -737,50 +713,42 @@ internal fun DnsSettingsContent(
         val hostsInvalidMsg = stringResource(R.string.hosts_invalid_snack)
         val hostsDupMsg = stringResource(R.string.dns_dup_snack)
         val hostsFieldLabel = stringResource(R.string.hosts_entry_label)
+        val hostValidator: (String) -> String? =
+            remember(hostsInvalidMsg) { { value -> if (!CustomHosts.isValidLine(value)) hostsInvalidMsg else null } }
         val hostNormalizeKey: (String) -> String = remember { { CustomHosts.canonicalKey(it) ?: it.trim() } }
 
         if (showAddHostDialog) {
-            ListItemEditDialog(
+            DnsListEntryEditDialog(
                 title = stringResource(R.string.hosts_add_entry),
                 label = hostsFieldLabel,
                 initialValue = "",
                 placeholder = CustomHosts.PLACEHOLDER_ENTRY,
-                quickPrefixes = emptyList(),
-                monospace = true,
                 existingItems = customHosts,
                 editingIndex = -1,
-                validator = { value -> if (!CustomHosts.isValidLine(value)) hostsInvalidMsg else null },
+                validator = hostValidator,
+                duplicateError = hostsDupMsg,
+                normalizeKey = hostNormalizeKey,
                 onDismiss = { showAddHostDialog = false },
                 onConfirm = { newEntry ->
                     onSetCustomHosts(customHosts + newEntry.trim())
                     showAddHostDialog = false
                 },
-                duplicateError = hostsDupMsg,
-                normalizeKey = hostNormalizeKey,
-                shape = RoundedCornerShape(16.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                tonalElevation = 0.dp,
-                titleStyle = dnsDialogTitleStyle,
-                fieldSpacing = 12.dp,
-                textFieldShape = RoundedCornerShape(12.dp),
-                placeholderFontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
                 properties = dialogProperties,
             )
         }
 
         val activeHostIndex = editingHostIndex
         if (activeHostIndex != null && activeHostIndex in customHosts.indices) {
-            ListItemEditDialog(
+            DnsListEntryEditDialog(
                 title = stringResource(R.string.hosts_edit_title),
                 label = hostsFieldLabel,
                 initialValue = customHosts[activeHostIndex],
                 placeholder = CustomHosts.PLACEHOLDER_ENTRY,
-                quickPrefixes = emptyList(),
-                monospace = true,
                 existingItems = customHosts,
                 editingIndex = activeHostIndex,
-                validator = { value -> if (!CustomHosts.isValidLine(value)) hostsInvalidMsg else null },
+                validator = hostValidator,
+                duplicateError = hostsDupMsg,
+                normalizeKey = hostNormalizeKey,
                 onDismiss = { editingHostIndex = null },
                 onConfirm = { newEntry ->
                     onSetCustomHosts(
@@ -788,16 +756,6 @@ internal fun DnsSettingsContent(
                     )
                     editingHostIndex = null
                 },
-                duplicateError = hostsDupMsg,
-                normalizeKey = hostNormalizeKey,
-                shape = RoundedCornerShape(16.dp),
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-                tonalElevation = 0.dp,
-                titleStyle = dnsDialogTitleStyle,
-                fieldSpacing = 12.dp,
-                textFieldShape = RoundedCornerShape(12.dp),
-                placeholderFontFamily = FontFamily.Monospace,
-                fontFeatureSettings = "tnum",
                 properties = dialogProperties,
             )
         }
@@ -986,7 +944,7 @@ internal fun ServerRow(
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
-                    imageVector = DragIndicatorIcon,
+                    imageVector = AppIcons.DragIndicator,
                     contentDescription = stringResource(R.string.dns_drag_reorder_cd),
                     tint =
                         if (isDragging) {
@@ -1122,6 +1080,49 @@ private fun HostRow(
 }
 
 @Composable
+private fun DnsListEntryEditDialog(
+    title: String,
+    label: String,
+    initialValue: String,
+    placeholder: String,
+    existingItems: List<String>,
+    editingIndex: Int,
+    validator: (String) -> String?,
+    duplicateError: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+    quickPrefixes: List<String> = emptyList(),
+    normalizeKey: (String) -> String = { it.trim() },
+    properties: DialogProperties = DialogProperties(),
+) {
+    ListItemEditDialog(
+        title = title,
+        label = label,
+        initialValue = initialValue,
+        placeholder = placeholder,
+        quickPrefixes = quickPrefixes,
+        monospace = true,
+        existingItems = existingItems,
+        editingIndex = editingIndex,
+        validator = validator,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
+        duplicateError = duplicateError,
+        normalizeKey = normalizeKey,
+        titleStyle =
+            MaterialTheme.typography.titleMedium.copy(
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = 0.sp,
+            ),
+        fieldSpacing = 12.dp,
+        textFieldShape = RoundedCornerShape(12.dp),
+        placeholderFontFamily = FontFamily.Monospace,
+        fontFeatureSettings = "tnum",
+        properties = properties,
+    )
+}
+
+@Composable
 internal fun BatchHostsEditDialog(
     initialText: String,
     onDismiss: () -> Unit,
@@ -1136,12 +1137,9 @@ internal fun BatchHostsEditDialog(
     val scope = rememberCoroutineScope()
     val currentOnConfirm by rememberUpdatedState(onConfirm)
 
-    AlertDialog(
+    AppAlertDialog(
         onDismissRequest = onDismiss,
         properties = properties.withGlobalSecurePolicy(),
-        shape = RoundedCornerShape(16.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest,
-        tonalElevation = 0.dp,
         title = {
             GlobalSecureWindowEffect()
             Text(
@@ -1397,25 +1395,4 @@ internal fun MagicDnsStatusBanner(
             }
         }
     }
-}
-
-/**
- * 官方 Material `drag_indicator` 24px 路径数据（项目仅依赖 material-icons-core，未引入 extended）。
- */
-private val DragIndicatorIcon: ImageVector by lazy {
-    ImageVector
-        .Builder(
-            name = "DragIndicator",
-            defaultWidth = 24.dp,
-            defaultHeight = 24.dp,
-            viewportWidth = 24f,
-            viewportHeight = 24f,
-        ).addPath(
-            pathData =
-                PathParser()
-                    .parsePathString(
-                        "M11 18c0 1.1-.9 2-2 2s-2-.9-2-2 .9-2 2-2 2 .9 2 2zm-2-8c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0-6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm6 4c1.1 0 2-.9 2-2s-.9-2-2-2-2 .9-2 2 .9 2 2 2zm0 2c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2zm0 6c-1.1 0-2 .9-2 2s.9 2 2 2 2-.9 2-2-.9-2-2-2z",
-                    ).toNodes(),
-            fill = SolidColor(Color.Black),
-        ).build()
 }
