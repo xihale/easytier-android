@@ -1109,7 +1109,6 @@ fun NetworkEditorScreen(
                                 title = globalSourceTitle,
                                 mode = globalSettings.splitTunnelMode,
                                 apps = globalSettings.splitTunnelApps,
-                                isGlobal = true,
                             ),
                         )
                     }
