@@ -1,14 +1,6 @@
 package com.easytier.android.ui.screens.settings
 
-import android.content.ContentProvider
-import android.content.ContentValues
 import android.content.Context
-import android.database.Cursor
-import android.database.MatrixCursor
-import android.net.Uri
-import android.os.Looper
-import android.os.StrictMode
-import android.provider.OpenableColumns
 import androidx.compose.foundation.layout.Column
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -52,21 +44,14 @@ import com.easytier.android.ui.theme.EasyTierTheme
 import com.easytier.android.util.LocalSecretAuthenticator
 import com.easytier.android.util.SecretAuthFailure
 import com.easytier.android.util.SecretAuthenticator
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.asCoroutineDispatcher
-import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
-import org.junit.Assert.fail
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.shadows.ShadowContentResolver
-import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
@@ -637,207 +622,6 @@ class BackupRestoreSheetTest {
         assertEquals(2, authCallCount.get())
         assertEquals(3, createCallCount.get())
     }
-
-    private fun newBackgroundDispatcher(name: String) =
-        Executors
-            .newSingleThreadExecutor { runnable ->
-                Thread(runnable, name).apply { isDaemon = true }
-            }.asCoroutineDispatcher()
-
-    @Test
-    fun `resolveDisplayName runs on injected dispatcher and falls back safely on errors`() =
-        runBlocking {
-            val context = ApplicationProvider.getApplicationContext<Context>()
-            val callerThread = Thread.currentThread().name
-            val queryThread = AtomicReference<String>()
-            val authority = "com.easytier.android.test.backup.displayname"
-            val provider =
-                object : ContentProvider() {
-                    override fun onCreate(): Boolean = true
-
-                    override fun query(
-                        uri: Uri,
-                        projection: Array<out String>?,
-                        selection: String?,
-                        selectionArgs: Array<out String>?,
-                        sortOrder: String?,
-                    ): Cursor? {
-                        queryThread.set(Thread.currentThread().name)
-                        assertNotEquals(Looper.getMainLooper().thread, Thread.currentThread())
-                        return when (uri.lastPathSegment) {
-                            "null-cursor.etbackup" -> {
-                                null
-                            }
-
-                            "empty-cursor.etbackup" -> {
-                                MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME))
-                            }
-
-                            "missing-column.etbackup" -> {
-                                MatrixCursor(arrayOf(OpenableColumns.SIZE)).apply {
-                                    addRow(arrayOf(1024L))
-                                }
-                            }
-
-                            "security-error.etbackup" -> {
-                                throw SecurityException("permission denied")
-                            }
-
-                            "runtime-error.etbackup" -> {
-                                throw IllegalStateException("provider failure")
-                            }
-
-                            else -> {
-                                MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply {
-                                    addRow(arrayOf("my-mesh-backup.etbackup"))
-                                }
-                            }
-                        }
-                    }
-
-                    override fun getType(uri: Uri): String? = null
-
-                    override fun insert(
-                        uri: Uri,
-                        values: ContentValues?,
-                    ): Uri? = null
-
-                    override fun delete(
-                        uri: Uri,
-                        selection: String?,
-                        selectionArgs: Array<out String>?,
-                    ): Int = 0
-
-                    override fun update(
-                        uri: Uri,
-                        values: ContentValues?,
-                        selection: String?,
-                        selectionArgs: Array<out String>?,
-                    ): Int = 0
-                }
-            ShadowContentResolver.registerProviderInternal(authority, provider)
-
-            val dispatcher = newBackgroundDispatcher("backup-display-name-worker")
-            val previousPolicy = StrictMode.getThreadPolicy()
-            try {
-                StrictMode.setThreadPolicy(
-                    StrictMode.ThreadPolicy
-                        .Builder()
-                        .detectAll()
-                        .penaltyDeath()
-                        .build(),
-                )
-
-                val validUri = Uri.parse("content://$authority/documents/123")
-                val displayName = resolveDisplayName(context, validUri, dispatcher = dispatcher)
-                assertEquals("my-mesh-backup.etbackup", displayName)
-                assertTrue(
-                    "Expected worker prefix 'backup-display-name-worker', got '${queryThread.get()}'",
-                    queryThread.get()?.startsWith("backup-display-name-worker") == true,
-                )
-                assertNotEquals(callerThread, queryThread.get())
-
-                assertEquals(
-                    "null-cursor.etbackup",
-                    resolveDisplayName(
-                        context,
-                        Uri.parse("content://$authority/documents/null-cursor.etbackup"),
-                        dispatcher = dispatcher,
-                    ),
-                )
-                assertEquals(
-                    "empty-cursor.etbackup",
-                    resolveDisplayName(
-                        context,
-                        Uri.parse("content://$authority/documents/empty-cursor.etbackup"),
-                        dispatcher = dispatcher,
-                    ),
-                )
-                assertEquals(
-                    "missing-column.etbackup",
-                    resolveDisplayName(
-                        context,
-                        Uri.parse("content://$authority/documents/missing-column.etbackup"),
-                        dispatcher = dispatcher,
-                    ),
-                )
-                assertEquals(
-                    "security-error.etbackup",
-                    resolveDisplayName(
-                        context,
-                        Uri.parse("content://$authority/documents/security-error.etbackup"),
-                        dispatcher = dispatcher,
-                    ),
-                )
-                assertEquals(
-                    "runtime-error.etbackup",
-                    resolveDisplayName(
-                        context,
-                        Uri.parse("content://$authority/documents/runtime-error.etbackup"),
-                        dispatcher = dispatcher,
-                    ),
-                )
-            } finally {
-                StrictMode.setThreadPolicy(previousPolicy)
-                dispatcher.close()
-            }
-        }
-
-    @Test
-    fun `resolveDisplayName rethrows CancellationException`() =
-        runBlocking {
-            val context = ApplicationProvider.getApplicationContext<Context>()
-            val authority = "com.easytier.android.test.backup.displayname.cancel"
-            val provider =
-                object : ContentProvider() {
-                    override fun onCreate(): Boolean = true
-
-                    override fun query(
-                        uri: Uri,
-                        projection: Array<out String>?,
-                        selection: String?,
-                        selectionArgs: Array<out String>?,
-                        sortOrder: String?,
-                    ): Cursor? = throw CancellationException("display name query cancelled")
-
-                    override fun getType(uri: Uri): String? = null
-
-                    override fun insert(
-                        uri: Uri,
-                        values: ContentValues?,
-                    ): Uri? = null
-
-                    override fun delete(
-                        uri: Uri,
-                        selection: String?,
-                        selectionArgs: Array<out String>?,
-                    ): Int = 0
-
-                    override fun update(
-                        uri: Uri,
-                        values: ContentValues?,
-                        selection: String?,
-                        selectionArgs: Array<out String>?,
-                    ): Int = 0
-                }
-            ShadowContentResolver.registerProviderInternal(authority, provider)
-
-            val dispatcher = newBackgroundDispatcher("backup-display-name-cancel-worker")
-            try {
-                try {
-                    resolveDisplayName(
-                        context,
-                        Uri.parse("content://$authority/documents/cancelled.etbackup"),
-                        dispatcher = dispatcher,
-                    )
-                    fail("Expected CancellationException to be propagated")
-                } catch (e: CancellationException) {
-                    assertEquals("display name query cancelled", e.message)
-                }
-            } finally {
-                dispatcher.close()
-            }
-        }
 
     @Test
     fun `backup create and restore show localized fallback hints when no SAF picker exists`() {

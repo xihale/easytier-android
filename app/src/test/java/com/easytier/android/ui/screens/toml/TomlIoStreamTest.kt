@@ -13,6 +13,7 @@ import android.os.StrictMode
 import android.provider.OpenableColumns
 import androidx.core.content.IntentCompat
 import androidx.test.core.app.ApplicationProvider
+import com.easytier.android.util.queryOpenableDisplayName
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -287,7 +288,8 @@ class TomlIoStreamTest {
 
                 // Null cursor falls back safely to uri.lastPathSegment
                 val nullCursorUri = Uri.parse("content://$authority/documents/null-cursor.toml")
-                val fallbackName = queryDisplayName(context, nullCursorUri, dispatcher = dispatcher)
+                val fallbackName =
+                    context.contentResolver.queryOpenableDisplayName(nullCursorUri, dispatcher = dispatcher)
                 assertEquals("null-cursor.toml", fallbackName)
             } finally {
                 StrictMode.setThreadPolicy(previousPolicy)
