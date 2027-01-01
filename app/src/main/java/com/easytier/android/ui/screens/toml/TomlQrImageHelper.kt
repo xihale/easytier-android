@@ -16,7 +16,6 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.io.OutputStream
 import java.nio.ByteBuffer
 
@@ -265,7 +264,7 @@ internal object TomlQrImageHelper {
                         .substringAfterLast('\\')
                         .ifBlank { "easytier-qr.png" }
                 val file = File(dir, safeName)
-                FileOutputStream(file).use { out ->
+                file.outputStream().use { out ->
                     if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
                         throw IllegalStateException("PNG compression failed")
                     }
