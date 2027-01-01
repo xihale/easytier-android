@@ -171,7 +171,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.io.FileOutputStream
 import java.io.OutputStream
 
 /** TOML 导入/导出子页面模式。 */
@@ -3108,9 +3107,7 @@ internal suspend fun writeZipBytesToCacheFile(
                     .substringAfterLast('\\')
                     .ifBlank { TomlZipCodec.suggestedZipFileName() }
             val file = File(dir, safeName)
-            FileOutputStream(file).use { out ->
-                out.write(bytes)
-            }
+            file.writeBytes(bytes)
             Result.success(file)
         } catch (e: CancellationException) {
             throw e

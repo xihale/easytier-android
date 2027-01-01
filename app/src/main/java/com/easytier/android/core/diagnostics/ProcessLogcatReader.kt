@@ -17,9 +17,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.onTimeout
 import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
-import java.io.BufferedReader
-import java.io.InputStreamReader
-import java.nio.charset.StandardCharsets
 import java.util.Calendar
 import java.util.GregorianCalendar
 import java.util.TimeZone
@@ -490,7 +487,7 @@ class DefaultProcessLogcatReader(
     ) {
         var failure: Throwable? = null
         try {
-            BufferedReader(InputStreamReader(process.inputStream, StandardCharsets.UTF_8)).use { reader ->
+            process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
                 currentCoroutineContext().ensureActive()
                 onStreamReady()
                 var cachedSecretSet: Set<String> = knownSecretsProvider()

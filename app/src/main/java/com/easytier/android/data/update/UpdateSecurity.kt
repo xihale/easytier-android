@@ -5,7 +5,6 @@ import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import java.io.File
-import java.io.FileInputStream
 import java.io.IOException
 import java.net.URI
 import java.net.URL
@@ -151,7 +150,7 @@ internal fun sha256Hex(bytes: ByteArray): String {
 internal fun sha256Hex(file: File): String {
     val md = MessageDigest.getInstance("SHA-256")
     val buf = ByteArray(64 * 1024)
-    FileInputStream(file).use { input ->
+    file.inputStream().use { input ->
         while (true) {
             val read = input.read(buf)
             if (read < 0) break

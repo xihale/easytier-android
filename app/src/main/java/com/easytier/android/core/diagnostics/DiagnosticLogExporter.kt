@@ -17,7 +17,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 import java.io.OutputStream
-import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -82,7 +81,7 @@ object DiagnosticLogExporter {
 
         val targetFile = File(dir, buildExportFileName(nowMs))
         try {
-            targetFile.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
+            targetFile.bufferedWriter(Charsets.UTF_8).use { writer ->
                 writeExportContent(
                     out = writer,
                     entries = entries,
@@ -126,7 +125,7 @@ object DiagnosticLogExporter {
             try {
                 val output = openOutputStream() ?: throw IOException(nullStreamErrorMessage)
                 output.use { stream ->
-                    stream.bufferedWriter(StandardCharsets.UTF_8).use { writer ->
+                    stream.bufferedWriter(Charsets.UTF_8).use { writer ->
                         writeExportContent(
                             out = writer,
                             entries = entries,
