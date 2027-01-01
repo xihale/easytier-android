@@ -351,7 +351,7 @@ class RemoteTomlFetcherTest {
                     },
                 )
             assertEquals(
-                RemoteTomlFetchResult.Failure(RemoteTomlFetchError.ResponseTooLarge(MAX_IMPORT_TOML_BYTES)),
+                RemoteTomlFetchResult.Failure(RemoteTomlFetchError.ResponseTooLarge),
                 oversizedHeaderFetcher.fetch("https://config.example.com/huge-header.toml"),
             )
 
@@ -369,8 +369,28 @@ class RemoteTomlFetcherTest {
                     },
                 )
             assertEquals(
-                RemoteTomlFetchResult.Failure(RemoteTomlFetchError.ResponseTooLarge(MAX_IMPORT_TOML_BYTES)),
+                RemoteTomlFetchResult.Failure(RemoteTomlFetchError.ResponseTooLarge),
                 oversizedStreamFetcher.fetch("https://config.example.com/huge-stream.toml"),
+            )
+        }
+
+    @Test
+    fun `fetch maps generic IOException to NetworkError`() =
+        runBlocking {
+            val fetcher =
+                RemoteTomlFetcher(
+                    ioDispatcher = Dispatchers.IO,
+                    connectionFactory = { url ->
+                        FakeHttpURLConnection(
+                            url = url,
+                            onResponseCode = { throw IOException("Connection reset") },
+                        )
+                    },
+                )
+
+            assertEquals(
+                RemoteTomlFetchResult.Failure(RemoteTomlFetchError.NetworkError),
+                fetcher.fetch("https://config.example.com/unreachable.toml"),
             )
         }
 

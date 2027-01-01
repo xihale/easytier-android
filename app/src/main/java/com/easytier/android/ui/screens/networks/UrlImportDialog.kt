@@ -452,8 +452,8 @@ private fun fetchErrorMessage(
         RemoteTomlFetchError.TooManyRedirects -> resources.getString(R.string.url_import_error_too_many_redirects)
         is RemoteTomlFetchError.HttpError -> resources.getString(R.string.url_import_error_http, error.code)
         RemoteTomlFetchError.Timeout -> resources.getString(R.string.url_import_error_timeout)
-        is RemoteTomlFetchError.ResponseTooLarge -> resources.getString(R.string.url_import_error_too_large)
+        RemoteTomlFetchError.ResponseTooLarge -> resources.getString(R.string.url_import_error_too_large)
         RemoteTomlFetchError.EmptyResponse -> resources.getString(R.string.url_import_error_empty)
         RemoteTomlFetchError.InvalidUtf8OrBinary -> resources.getString(R.string.url_import_error_invalid_content)
-        is RemoteTomlFetchError.NetworkError -> resources.getString(R.string.url_import_error_network)
+        RemoteTomlFetchError.NetworkError -> resources.getString(R.string.url_import_error_network)
     }

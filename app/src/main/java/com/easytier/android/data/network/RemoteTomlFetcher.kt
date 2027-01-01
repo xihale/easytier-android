@@ -49,17 +49,13 @@ internal sealed interface RemoteTomlFetchError {
 
     data object Timeout : RemoteTomlFetchError
 
-    data class ResponseTooLarge(
-        val maxBytes: Int,
-    ) : RemoteTomlFetchError
+    data object ResponseTooLarge : RemoteTomlFetchError
 
     data object EmptyResponse : RemoteTomlFetchError
 
     data object InvalidUtf8OrBinary : RemoteTomlFetchError
 
-    data class NetworkError(
-        val detail: String? = null,
-    ) : RemoteTomlFetchError
+    data object NetworkError : RemoteTomlFetchError
 }
 
 internal sealed interface RemoteTomlFetchResult {
@@ -149,9 +145,9 @@ internal class RemoteTomlFetcher(
             } catch (_: SocketTimeoutException) {
                 currentCoroutineContext().ensureActive()
                 RemoteTomlFetchResult.Failure(RemoteTomlFetchError.Timeout)
-            } catch (e: IOException) {
+            } catch (_: IOException) {
                 currentCoroutineContext().ensureActive()
-                RemoteTomlFetchResult.Failure(RemoteTomlFetchError.NetworkError(e.message))
+                RemoteTomlFetchResult.Failure(RemoteTomlFetchError.NetworkError)
             }
         }
     }
@@ -208,7 +204,7 @@ internal class RemoteTomlFetcher(
                 }
                 val declaredLength = connection.contentLengthLong
                 if (declaredLength > maxBytes.toLong()) {
-                    return RemoteTomlFetchResult.Failure(RemoteTomlFetchError.ResponseTooLarge(maxBytes))
+                    return RemoteTomlFetchResult.Failure(RemoteTomlFetchError.ResponseTooLarge)
                 }
                 val bytes =
                     withCancellationDisconnect(connection) {
@@ -217,7 +213,7 @@ internal class RemoteTomlFetcher(
                                 input = input,
                                 maxBytes = maxBytes,
                                 onLimitExceeded = {
-                                    throw RemoteTomlFetchException(RemoteTomlFetchError.ResponseTooLarge(maxBytes))
+                                    throw RemoteTomlFetchException(RemoteTomlFetchError.ResponseTooLarge)
                                 },
                             )
                         }
