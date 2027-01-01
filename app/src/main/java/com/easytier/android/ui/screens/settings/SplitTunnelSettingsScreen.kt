@@ -129,7 +129,6 @@ internal data class SplitTunnelCopySource(
     val title: String,
     val mode: SplitTunnelMode,
     val apps: Set<String>,
-    val isGlobal: Boolean = false,
 )
 
 private data class SplitTunnelModeOptionMeta(
