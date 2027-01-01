@@ -120,7 +120,7 @@ class UpdateCheckerTest {
                                         if (!firstChunkSent) {
                                             firstChunkSent = true
                                             val partial = """{"tag_name":"v0.3.0",""".toByteArray()
-                                            System.arraycopy(partial, 0, b, off, partial.size)
+                                            partial.copyInto(destination = b, destinationOffset = off)
                                             return partial.size
                                         }
                                         readBlocked.countDown()

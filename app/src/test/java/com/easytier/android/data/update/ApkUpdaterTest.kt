@@ -936,7 +936,7 @@ class ApkUpdaterTest {
                                         if (!firstChunkSent) {
                                             firstChunkSent = true
                                             val chunk = "partial-apk".toByteArray()
-                                            System.arraycopy(chunk, 0, b, off, chunk.size)
+                                            chunk.copyInto(destination = b, destinationOffset = off)
                                             return chunk.size
                                         }
                                         readBlocked.countDown()
@@ -1115,7 +1115,12 @@ class ApkUpdaterTest {
                                                 return -1
                                             }
                                             val chunk = minOf(8, payload.size - offset, len)
-                                            System.arraycopy(payload, offset, b, off, chunk)
+                                            payload.copyInto(
+                                                destination = b,
+                                                destinationOffset = off,
+                                                startIndex = offset,
+                                                endIndex = offset + chunk,
+                                            )
                                             offset += chunk
                                             Thread.sleep(20)
                                             return chunk
@@ -1391,7 +1396,7 @@ class ApkUpdaterTest {
             if (offset >= data.size) return -1
             val targetChunk = chunkSizes[chunkIndex++ % chunkSizes.size]
             val n = minOf(targetChunk, data.size - offset, len)
-            System.arraycopy(data, offset, b, off, n)
+            data.copyInto(destination = b, destinationOffset = off, startIndex = offset, endIndex = offset + n)
             offset += n
             readCalls.incrementAndGet()
             return n

@@ -464,8 +464,8 @@ class BackupArchiveCodecTest {
         val ciphertext = cipher.doFinal(zipBytes)
 
         val archiveBytes = ByteArray(prefixAndHeader.size + ciphertext.size)
-        System.arraycopy(prefixAndHeader, 0, archiveBytes, 0, prefixAndHeader.size)
-        System.arraycopy(ciphertext, 0, archiveBytes, prefixAndHeader.size, ciphertext.size)
+        prefixAndHeader.copyInto(archiveBytes)
+        ciphertext.copyInto(archiveBytes, destinationOffset = prefixAndHeader.size)
 
         val (decodedHeader, decodedPayload) =
             BackupArchiveCodec.decode(archiveBytes, passphrase.toCharArray()).getOrThrow()

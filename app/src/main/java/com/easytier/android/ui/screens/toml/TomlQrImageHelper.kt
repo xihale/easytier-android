@@ -194,7 +194,7 @@ internal object TomlQrImageHelper {
                 val destOffset = row * width
                 if (pixelStride == 1) {
                     val copyLen = minOf(width, toRead)
-                    System.arraycopy(rowBuffer, 0, yBytes, destOffset, copyLen)
+                    rowBuffer.copyInto(destination = yBytes, destinationOffset = destOffset, startIndex = 0, endIndex = copyLen)
                 } else {
                     var col = 0
                     var srcIdx = 0

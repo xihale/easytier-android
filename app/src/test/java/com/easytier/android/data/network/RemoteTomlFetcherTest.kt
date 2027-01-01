@@ -532,7 +532,7 @@ class RemoteTomlFetcherTest {
                                         if (!firstChunkSent) {
                                             firstChunkSent = true
                                             val partial = "network_name = \"mesh\"\n".toByteArray()
-                                            System.arraycopy(partial, 0, b, off, partial.size)
+                                            partial.copyInto(destination = b, destinationOffset = off)
                                             return partial.size
                                         }
                                         readBlocked.countDown()
