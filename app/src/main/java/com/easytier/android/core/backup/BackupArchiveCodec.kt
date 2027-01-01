@@ -1,5 +1,6 @@
 package com.easytier.android.core.backup
 
+import com.easytier.android.core.archive.ZipEntrySafety
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
@@ -399,18 +400,51 @@ object BackupArchiveCodec {
                             throw BackupLimitExceededException("Backup archive exceeds maximum entry limit")
                         }
                         val rawName = entry.name
-                        validateEntryName(rawName)
+                        ZipEntrySafety.validateEntryName(rawName) { violation ->
+                            when (violation) {
+                                ZipEntrySafety.PathViolation.EMPTY_NAME -> {
+                                    throw BackupSecurityException("Backup ZIP entry has an empty name")
+                                }
+
+                                ZipEntrySafety.PathViolation.NOT_RELATIVE -> {
+                                    throw BackupSecurityException("Backup ZIP entry path must be relative: $rawName")
+                                }
+
+                                ZipEntrySafety.PathViolation.UNSAFE_CHARACTERS -> {
+                                    throw BackupSecurityException("Unsafe backup ZIP entry path rejected: $rawName")
+                                }
+
+                                ZipEntrySafety.PathViolation.ESCAPES_ROOT -> {
+                                    throw BackupSecurityException(
+                                        "Backup ZIP entry resolves outside archive root: $rawName",
+                                    )
+                                }
+                            }
+                        }
                         if (entry.isDirectory || rawName.endsWith("/")) {
                             continue
                         }
                         val bytes =
-                            readBoundedEntryBytes(
+                            ZipEntrySafety.readBoundedEntryBytes(
                                 zis = zis,
-                                entryName = rawName,
                                 maxEntryBytes = maxEntryBytes,
                                 remainingTotalBytes = maxTotalBytes - totalBytesRead,
-                                maxTotalBytes = maxTotalBytes,
-                            )
+                            ) { violation ->
+                                when (violation) {
+                                    ZipEntrySafety.SizeViolation.ENTRY_SIZE -> {
+                                        throw BackupLimitExceededException(
+                                            "Backup entry '$rawName' exceeds maximum size of $maxEntryBytes bytes",
+                                        )
+                                    }
+
+                                    ZipEntrySafety.SizeViolation.TOTAL_SIZE -> {
+                                        throw BackupLimitExceededException(
+                                            "Backup archive exceeds maximum total uncompressed size of " +
+                                                "$maxTotalBytes bytes",
+                                        )
+                                    }
+                                }
+                            }
                         totalBytesRead += bytes.size
                         if (rawName == PAYLOAD_ENTRY_NAME) {
                             payloadJson = bytes.toString(Charsets.UTF_8)
@@ -427,69 +461,6 @@ object BackupArchiveCodec {
         }
 
         return payloadJson ?: throw BackupInvalidFormatException("Backup archive is missing $PAYLOAD_ENTRY_NAME")
-    }
-
-    private fun validateEntryName(rawName: String) {
-        if (rawName.isBlank()) {
-            throw BackupSecurityException("Backup ZIP entry has an empty name")
-        }
-        if (rawName.startsWith("/") || rawName.startsWith("\\")) {
-            throw BackupSecurityException("Backup ZIP entry path must be relative: $rawName")
-        }
-        if (rawName.contains("..") || rawName.contains("\\") || rawName.contains('\u0000')) {
-            throw BackupSecurityException("Unsafe backup ZIP entry path rejected: $rawName")
-        }
-        var depth = 0
-        for (segment in rawName.split('/')) {
-            if (segment.isEmpty() || segment == ".") {
-                continue
-            }
-            if (segment == "..") {
-                depth--
-                if (depth < 0) {
-                    throw BackupSecurityException("Backup ZIP entry resolves outside archive root: $rawName")
-                }
-                continue
-            }
-            if (isWindowsDrivePrefix(segment)) {
-                throw BackupSecurityException("Backup ZIP entry path must be relative: $rawName")
-            }
-            depth++
-        }
-    }
-
-    private fun isWindowsDrivePrefix(segment: String): Boolean =
-        segment.length >= 2 &&
-            segment[1] == ':' &&
-            (segment[0] in 'A'..'Z' || segment[0] in 'a'..'z')
-
-    private fun readBoundedEntryBytes(
-        zis: ZipInputStream,
-        entryName: String,
-        maxEntryBytes: Int,
-        remainingTotalBytes: Int,
-        maxTotalBytes: Int,
-    ): ByteArray {
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        var entryRead = 0
-        while (true) {
-            val read = zis.read(buffer)
-            if (read == -1) break
-            if (read > maxEntryBytes - entryRead) {
-                throw BackupLimitExceededException(
-                    "Backup entry '$entryName' exceeds maximum size of $maxEntryBytes bytes",
-                )
-            }
-            if (read > remainingTotalBytes - entryRead) {
-                throw BackupLimitExceededException(
-                    "Backup archive exceeds maximum total uncompressed size of $maxTotalBytes bytes",
-                )
-            }
-            out.write(buffer, 0, read)
-            entryRead += read
-        }
-        return out.toByteArray()
     }
 
     /**
