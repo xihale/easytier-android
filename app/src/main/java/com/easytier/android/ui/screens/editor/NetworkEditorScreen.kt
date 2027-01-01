@@ -157,14 +157,7 @@ internal fun nextDefaultNetworkName(
     val bytes = ByteArray(DEFAULT_NAME_HEX_BYTES)
     while (true) {
         random.nextBytes(bytes)
-        val suffix =
-            buildString(DEFAULT_NAME_HEX_BYTES * 2) {
-                for (b in bytes) {
-                    val v = b.toInt() and 0xFF
-                    append("0123456789abcdef"[v ushr 4])
-                    append("0123456789abcdef"[v and 0x0F])
-                }
-            }
+        val suffix = bytes.toHexString()
         val candidate = "$DEFAULT_NAME_PREFIX$suffix"
         if (candidate.lowercase() !in taken && !candidate.equals("default", ignoreCase = true)) {
             return candidate
