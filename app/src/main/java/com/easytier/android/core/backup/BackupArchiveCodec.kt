@@ -11,7 +11,6 @@ import java.security.GeneralSecurityException
 import java.security.NoSuchAlgorithmException
 import java.security.SecureRandom
 import java.text.SimpleDateFormat
-import java.util.Arrays
 import java.util.Date
 import java.util.Locale
 import java.util.zip.ZipEntry
@@ -172,7 +171,7 @@ object BackupArchiveCodec {
                         cipher.updateAAD(prefixAndHeader)
                         cipher.doFinal(zipBytes)
                     } finally {
-                        Arrays.fill(keyBytes, 0.toByte())
+                        keyBytes.fill(0)
                     }
                 } else {
                     zipBytes
@@ -184,7 +183,7 @@ object BackupArchiveCodec {
             return out.toByteArray()
         } finally {
             if (passphrase != null) {
-                Arrays.fill(passphrase, '\u0000')
+                passphrase.fill('\u0000')
             }
         }
     }
@@ -251,7 +250,7 @@ object BackupArchiveCodec {
             }
         } finally {
             if (passphrase != null) {
-                Arrays.fill(passphrase, '\u0000')
+                passphrase.fill('\u0000')
             }
         }
 
@@ -352,7 +351,7 @@ object BackupArchiveCodec {
         } catch (e: GeneralSecurityException) {
             throw BackupAuthFailedException("Failed to decrypt backup archive", e)
         } finally {
-            Arrays.fill(keyBytes, 0.toByte())
+            keyBytes.fill(0)
         }
     }
 
@@ -525,7 +524,7 @@ object BackupArchiveCodec {
         val keyBytes = ByteArray(passwordBytes.remaining())
         passwordBytes.get(keyBytes)
         if (passwordBytes.hasArray()) {
-            Arrays.fill(passwordBytes.array(), 0.toByte())
+            passwordBytes.array().fill(0)
         }
         return try {
             val mac = Mac.getInstance("HmacSHA256")
@@ -550,11 +549,11 @@ object BackupArchiveCodec {
                         t[j] = (t[j].toInt() xor u[j].toInt()).toByte()
                     }
                 }
-                System.arraycopy(t, 0, output, (blockIndex - 1) * hashLen, hashLen)
+                t.copyInto(destination = output, destinationOffset = (blockIndex - 1) * hashLen, startIndex = 0, endIndex = hashLen)
             }
             output.copyOf(keyLengthBytes)
         } finally {
-            Arrays.fill(keyBytes, 0.toByte())
+            keyBytes.fill(0)
         }
     }
 
