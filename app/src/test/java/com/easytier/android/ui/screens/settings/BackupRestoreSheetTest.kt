@@ -72,7 +72,6 @@ class BackupRestoreSheetTest {
             splitTunnelAppCount = 4,
             dnsServerCount = 2,
             customHostsCount = 1,
-            pinnedPeersCount = 1,
             socks5Enabled = false,
             socks5Port = 1080,
         )
@@ -143,7 +142,6 @@ class BackupRestoreSheetTest {
                 splitTunnelAppCount = 4,
                 dnsServerCount = 2,
                 customHostsCount = 1,
-                pinnedPeersCount = 0,
                 socks5Enabled = false,
                 socks5Port = 1080,
             )
@@ -685,7 +683,6 @@ class BackupRestoreSheetTest {
                 splitTunnelAppCount = 1,
                 dnsServerCount = 1,
                 customHostsCount = 1,
-                pinnedPeersCount = 0,
                 socks5Enabled = false,
                 socks5Port = 1080,
             )
@@ -763,7 +760,6 @@ class BackupRestoreSheetTest {
                 splitTunnelAppCount = 2,
                 dnsServerCount = 2,
                 customHostsCount = 2,
-                pinnedPeersCount = 0,
                 socks5Enabled = false,
                 socks5Port = 1080,
             )
@@ -892,7 +888,6 @@ class BackupRestoreSheetTest {
                 splitTunnelAppCount = 1,
                 dnsServerCount = 1,
                 customHostsCount = 1,
-                pinnedPeersCount = 0,
                 socks5Enabled = false,
                 socks5Port = 1080,
             )
@@ -907,7 +902,6 @@ class BackupRestoreSheetTest {
                 splitTunnelAppCount = 2,
                 dnsServerCount = 2,
                 customHostsCount = 2,
-                pinnedPeersCount = 0,
                 socks5Enabled = false,
                 socks5Port = 1080,
             )

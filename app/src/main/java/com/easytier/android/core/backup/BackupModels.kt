@@ -304,7 +304,6 @@ data class BackupSummary(
     val splitTunnelAppCount: Int,
     val dnsServerCount: Int,
     val customHostsCount: Int,
-    val pinnedPeersCount: Int,
     val socks5Enabled: Boolean,
     val socks5Port: Int,
 ) {
@@ -323,7 +322,6 @@ data class BackupSummary(
                 splitTunnelAppCount = settings.splitTunnelApps.size,
                 dnsServerCount = settings.dnsServers.size,
                 customHostsCount = settings.customHosts.size,
-                pinnedPeersCount = settings.pinnedPeers.size,
                 socks5Enabled = settings.enableSocks5,
                 socks5Port = settings.socks5Port,
             )
@@ -340,7 +338,6 @@ data class BackupSummary(
                 splitTunnelAppCount = s.splitTunnelApps.size,
                 dnsServerCount = s.dnsServers.size,
                 customHostsCount = s.customHosts.size,
-                pinnedPeersCount = s.pinnedPeers.size,
                 socks5Enabled = s.enableSocks5,
                 socks5Port = s.socks5Port,
             )
